@@ -116,7 +116,7 @@ const API='https://www.googleapis.com/drive/v3/files', UP='https://www.googleapi
 async function api(url,op={}){
   if(!logado())throw Error('toque em Sincronizar para entrar no Google');
   const r=await fetch(url,{...op,headers:{Authorization:'Bearer '+tk.t,...op.headers}});
-  if(!r.ok){if(r.status===401){tk=null;gravarLocal('tk',null)}throw Error('Google Drive respondeu '+r.status)}
+  if(!r.ok){if(r.status===401){tk=null;gravarLocal('tk',null)}const motivo=(await r.json().catch(()=>null))?.error?.message;throw Error('Google respondeu '+r.status+(motivo?': '+motivo:''))}
   return r;
 }
 const json=(url,metodo,corpo)=>api(url,{method:metodo,headers:{'Content-Type':'application/json'},body:JSON.stringify(corpo)});
@@ -216,9 +216,11 @@ async function importarPasta(ano,raizId){
 const DOC='application/vnd.google-apps.document';
 async function salvarDoc(id){
   const i=D[id];let doc=i.doc||(await buscar('resumo-'+id))[0]?.id;
-  const ini=doc?await api(`${UP}/${doc}?uploadType=resumable`,{method:'PATCH'})
-    :await json(UP+'?uploadType=resumable','POST',{name:'Resumo - '+i.nome.replace(/\//g,'-'),mimeType:DOC,parents:[await destino(i)],appProperties:{k:'resumo-'+id}});
-  const f=await (await api(ini.headers.get('Location'),{method:'PUT',headers:{'Content-Type':'text/plain; charset=UTF-8'},body:D[id].resumo})).json();
+  /* envio "multipart": dados do arquivo + texto marcado como text/plain, para o Drive converter em Google Docs */
+  const meta=doc?{}:{name:'Resumo - '+i.nome.replace(/\//g,'-'),mimeType:DOC,parents:[await destino(i)],appProperties:{k:'resumo-'+id}};
+  const corte='central'+novoId();
+  const corpo=`--${corte}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${corte}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n${D[id].resumo}\r\n--${corte}--`;
+  const f=await (await api(`${UP}${doc?'/'+doc:''}?uploadType=multipart`,{method:doc?'PATCH':'POST',headers:{'Content-Type':'multipart/related; boundary='+corte},body:corpo})).json();
   salvar({...D[id],doc:f.id,docSujo:false,docMod:''});
 }
 async function lerDoc(id,mod){
@@ -594,7 +596,7 @@ function telaAula(id){
   ${botao('renomear','Renomear',`data-id="${id}"`)}${botao('apagar','Apagar',`data-id="${id}"`,'perigo')}</div>${processando.has(id)?'<p>'+esc(processando.get(id))+'</p>':''}
   ${(i.revisoes||[]).length?'<small>Revisões: '+i.revisoes.map(r=>dataBR(r.data)+(r.feita?' ✓':'')).join(' · ')+'</small>':''}
   ${campo('notas','Minhas anotações')}${campo('transcricao','Transcrição')}
-  <div class="acoes">${botao('pedido','Copiar pedido de resumo e flashcards',`data-id="${id}"`)}</div>${i.doc?`<h2>Resumo</h2><div class="acoes"><a class="btn pri" target="_blank" rel="noopener" href="https://docs.google.com/document/d/${encodeURIComponent(i.doc)}/edit">Editar no Google Docs</a></div><div class="caixa" style="white-space:pre-wrap">${esc(i.resumo)}</div>`:campo('resumo','Resumo')}`;
+  <div class="acoes">${botao('pedido','Copiar pedido de resumo e flashcards',`data-id="${id}"`)}</div>${i.doc?`<h2>Resumo</h2><div class="acoes"><a class="btn pri" target="_blank" rel="noopener" href="https://docs.google.com/document/d/${encodeURIComponent(i.doc)}/edit">Editar no Google Docs</a></div><div class="caixa" style="white-space:pre-wrap">${esc(i.resumo)}</div>`:campo('resumo','Resumo')+(i.resumo?`<div class="acoes">${botao('criarDoc','Salvar resumo no Drive',`data-id="${id}"`,'pri')}</div>`:'')}`;
 }
 let virado=false;
 function telaFlash(m){
@@ -666,6 +668,7 @@ const acoes={
     for(const l of $('#fc').value.split('\n')){const [f,...v]=l.split(';');if(f.trim()&&v.join(';').trim()){salvar({id:novoId(),tipo:'card',materia,frente:f.trim(),verso:v.join(';').trim(),prox:dia(),int:0});n++}}
     msg(n?n+' card(s) criado(s).':'Use o formato: pergunta ; resposta')},
   processar(id,n){if(n==='1'&&D[id].doc&&!confirm('Refazer substitui o texto do Doc no Drive. Continuar?'))return;processar(id,n==='1').catch(e=>msg('Falha: '+e.message))},
+  async criarDoc(id){await entrar();msg('Salvando o resumo no Drive…');await salvarDoc(id);await sync();msg('Resumo salvo no Drive como documento.')},
   async pedido(id){const i=D[id];await navigator.clipboard.writeText(`Faça um resumo organizado desta aula de ${nomeMat(i.materia)} ("${i.nome}") e depois 10 flashcards, um por linha, no formato "pergunta ; resposta". Use só o conteúdo abaixo e aponte trechos que pareçam errados ou confusos.\n\n${i.transcricao||i.notas||''}`);msg('Pedido copiado.')}
 };
 let tentou=false;
