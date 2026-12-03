@@ -3,7 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="theme-color" content="#000000">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <title>Central de Estudos</title>
 <style>
 :root{color-scheme:dark;--bg:#000;--card:#0e0e0e;--fg:#fff;--mut:#a3a3a3;--ac:#fff;--bd:#2e2e2e}
@@ -38,6 +40,21 @@ label{display:block;margin:12px 0;color:var(--mut);font-size:.9rem}
 .flash{text-align:center;font-size:1.2rem;padding:36px 16px;white-space:pre-wrap}
 .linha>span:first-child{filter:grayscale(1)}
 .evento{text-decoration:none;color:var(--fg)}
+button,.btn,select,input:not([type=checkbox]){min-height:44px}
+input[type=checkbox]{width:22px;height:22px;vertical-align:middle;margin:8px 6px 8px 0}
+button,.btn,.pasta,.evento,summary{touch-action:manipulation}
+header{padding-top:max(14px,env(safe-area-inset-top))}
+#barra{bottom:max(12px,env(safe-area-inset-bottom))}
+@media(min-width:700px){
+  body{font-size:18px}
+  header,main,#barra,#msg{max-width:1100px;padding-left:28px;padding-right:28px}
+  .grade{grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:14px}
+  .btn{text-decoration:none}
+  .pasta{padding:20px}
+  button,.btn{min-height:50px;padding-left:18px;padding-right:18px}
+  .flash{font-size:1.4rem;padding:48px 28px}
+  textarea{min-height:220px}
+}
 </style>
 </head>
 <body>
