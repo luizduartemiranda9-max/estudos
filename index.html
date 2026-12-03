@@ -47,7 +47,7 @@ label{display:block;margin:12px 0;color:var(--mut);font-size:.9rem}
 <div id="barra" hidden><div><span id="tempo"></span><button data-a="parar">Parar e salvar</button></div></div>
 <input type="file" id="arquivo" multiple hidden>
 <script src="https://accounts.google.com/gsi/client" async></script>
-<script src="https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js" crossorigin="anonymous"></script>
 <script>
 /* Para não digitar o ID em cada aparelho, cole-o entre as aspas abaixo */
 const CLIENT_ID='49139489012-9k80p76njpdrglvmj3urat97j3jp2ps5.apps.googleusercontent.com';
@@ -239,7 +239,7 @@ async function configNoDrive(){
   }
 }
 let sincronizando=false,repetir=false,timer,avisoAgenda='';
-const agendar=()=>{clearTimeout(timer);if(logado())timer=setTimeout(()=>sync().catch(e=>msg('Falha: '+e.message)),2500)};
+const agendar=()=>{clearTimeout(timer);if(logado()&&navigator.onLine)timer=setTimeout(()=>sync().catch(e=>msg('Falha: '+e.message)),2500)};
 async function sync(completo){
   if(sincronizando){repetir=true;return}
   sincronizando=true;
@@ -271,7 +271,7 @@ async function sync(completo){
     clearTimeout(timer);
     msg('Sincronizado às '+new Date().toLocaleTimeString('pt-BR').slice(0,5)+avisoAgenda);avisoAgenda='';
     if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render();
-  }finally{sincronizando=false;if(repetir){repetir=false;agendar()}}
+  }finally{sincronizando=false;if(repetir){repetir=false;agendar()}if(completo)setTimeout(retomar)}
 }
 
 /* ---------- transcrição e resumo (API do Gemini) ---------- */
@@ -360,7 +360,7 @@ async function processar(id,refazer,blob){
     if(!D[id].revisoes)salvar({...D[id],revisoes:agendaRev(D[id].data)});
     if(!daAula('card',id).length||!daAula('questao',id).length){etapa('Criando flashcards e questões…');await gerarEstudo(id)}
     if(logado()){etapa('Salvando o resumo no Drive…');await sync()}
-    msg('Resumo, flashcards e questões prontos.');
+    tirarDaFila(id);msg('Resumo, flashcards e questões prontos.');
   }finally{processando.delete(id);if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()}
 }
 
@@ -432,6 +432,36 @@ async function tarefas(){
   }
 }
 
+/* ---------- offline: o que ficou para depois é retomado quando houver conexão ---------- */
+const fila=()=>ler('fila',[]), naFila=id=>gravarLocal('fila',[...new Set([...fila(),id])]), tirarDaFila=id=>gravarLocal('fila',fila().filter(x=>x!==id));
+let retomando=false;
+async function retomar(){
+  if(retomando||!navigator.onLine||rec||iniciando)return;
+  retomando=true;
+  try{
+    await atualizarLocais();
+    if(logado()&&vivos('item').some(i=>!i.drive&&locais.has(i.id)&&!enviando.has(i.id)))await sync();
+    for(const id of fila()){
+      const i=D[id];
+      if(!i||i.del){tirarDaFila(id);continue}
+      if(!chave()||processando.has(id)||!(locais.has(id)||(i.drive&&logado())))continue;
+      await processar(id);
+    }
+  }catch(e){msg('Ficou pendente, vou tentar de novo: '+e.message)}
+  finally{retomando=false}
+}
+function carregarLogin(){
+  if(window.google?.accounts)return;
+  const t=document.createElement('script');t.src='https://accounts.google.com/gsi/client';document.head.append(t);
+}
+addEventListener('online',()=>{
+  carregarLogin();
+  msg(logado()?'Internet voltou. Enviando o que ficou pendente…':'Internet voltou. Toque na tela para reconectar e enviar.');
+  tentou=false;retomar();
+});
+addEventListener('offline',()=>msg('Sem internet. Você pode gravar; o envio fica para depois.'));
+setInterval(retomar,180000);
+
 /* ---------- gravação ---------- */
 let rec=null,relogio,trava,iniciando=false;
 const travarTela=async()=>{try{trava=await navigator.wakeLock.request('screen')}catch{}};
@@ -451,7 +481,7 @@ async function gravar(materia,bim){
     const h=new Date(), base=`${nomeMat(materia)} ${h.getDate()}/${h.getMonth()+1}`;
     let nome=base;for(let n=2;Object.values(D).some(r=>r.tipo==='item'&&r.materia===materia&&r.nome===nome);n++)nome=`${base} (${n})`;
     const i={id:novoId(),tipo:'item',classe:'aula',materia,bim,nome,mime:'audio/mpeg',data:dia(),arquivo:nome.replace(/\//g,'-')+'.mp3'};
-    salvar(i);
+    salvar(i);naFila(i.id);
     /* converte para MP3 durante a gravação e salva um pedaço a cada ~5 s */
     const mp3=new lamejs.Mp3Encoder(1,ctx.sampleRate,64);
     let fila=Promise.resolve(),pronto=[],amostras=0;
@@ -471,6 +501,7 @@ async function gravar(materia,bim){
     r.onstop=async()=>{
       clearInterval(relogio);stream.getTracks().forEach(x=>x.stop());trava?.release();$('#barra').hidden=true;
       await fila;rec=null;await atualizarLocais();render();
+      if(!navigator.onLine){msg('Sem internet: aula guardada neste aparelho. O envio será feito quando a conexão voltar.');return}
       msg('Enviando a aula ao Drive…');
       if(chave()){const ps=await partes(i.id);
         if(ps.length)processar(i.id,false,new Blob(ps.map(p=>p.blob),{type:i.mime})).catch(e=>msg('Transcrição não concluída: '+e.message))}
@@ -609,13 +640,13 @@ const acoes={
     await sync();
     msg(`${novos} arquivo(s) importado(s).`+(fora.length?' Ficaram de fora: '+fora.slice(0,8).join(', ')+(fora.length>8?'…':''):''));
   },
-  parar(){if(!rec||rec.state==='inactive')return;rec.login=entrar();rec.login.catch(()=>{});rec.stop()},
+  parar(){if(!rec||rec.state==='inactive')return;if(navigator.onLine){rec.login=entrar();rec.login.catch(()=>{})}rec.stop()},
   novoAno(){const n=prompt('Nome da pasta:',(todos('ano').length+1)+'º ano');if(n?.trim())salvar({id:novoId(),tipo:'ano',nome:n.trim(),ordem:todos('ano').length+1})},
   novaMateria(id){const n=prompt('Nome da matéria:');if(n?.trim())salvar({id:novoId(),tipo:'materia',pai:id,nome:n.trim()})},
   renomear(id){const n=prompt('Novo nome:',D[id].nome);if(n?.trim())salvar({...D[id],nome:n.trim()})},
   apagar(id){const r=D[id];if(!confirm('Apagar do site? Arquivos já enviados continuam no Drive.'))return;salvar({...r,del:true});
     if(r.tipo==='item')limpar(id);if(r.tipo!=='card')history.back()},
-  gravar(id,n){entrar().catch(e=>msg('Gravando sem Drive: '+e.message));gravar(id,+n)},
+  gravar(id,n){if(navigator.onLine)entrar().catch(e=>msg('Gravando sem Drive: '+e.message));gravar(id,+n)},
   subir(id,n){entrar().catch(e=>msg(e.message));alvoArquivo={materia:id,bim:+n};$('#arquivo').click()},
   async enviar(id){await entrar();msg('Enviando…');await enviar(D[id]);await sync()},
   async baixar(id){const l=document.createElement('a');l.href=URL.createObjectURL(new Blob((await partes(id)).map(p=>p.blob),{type:D[id].mime}));l.download=D[id].arquivo;l.click()},
@@ -640,7 +671,7 @@ const acoes={
 let tentou=false;
 document.addEventListener('click',e=>{
   const a=e.target.closest('[data-a]')?.dataset.a;
-  if(tentou||logado()||!ler('ligado',false)||!window.google?.accounts||['sync','subir','gravar','parar','importarPasta'].includes(a))return;
+  if(tentou||!navigator.onLine||logado()||!ler('ligado',false)||!window.google?.accounts||['sync','subir','gravar','parar','importarPasta'].includes(a))return;
   tentou=true;entrar().then(()=>sync(true)).catch(()=>msg('Toque em Sincronizar para reconectar.'));
 },true);
 document.addEventListener('click',async e=>{
@@ -670,7 +701,11 @@ $('#arquivo').onchange=async e=>{
   try{D=await dados('readonly',s=>s.get('central'))||ler('central',{});semear();await persistir();await atualizarLocais()}
   catch{semear();msg('Este navegador não permite guardar gravações. Não use aba anônima.')}
   render();
-  if(logado())sync(true).catch(e=>msg('Falha: '+e.message));
+  navigator.storage?.persist?.().catch(()=>{});
+  navigator.serviceWorker?.register('sw.js').catch(()=>{});
+  if(!navigator.onLine)msg('Sem internet. Você pode gravar; o envio fica para depois.');
+  else if(logado())sync(true).catch(e=>msg('Falha: '+e.message));
+  else retomar();
 })();
 </script>
 </body>
