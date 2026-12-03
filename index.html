@@ -224,6 +224,10 @@ async function importarPasta(ano,raizId){
 }
 const DOC='application/vnd.google-apps.document';
 async function salvarDoc(id){
+  if(D[id].arquivarDoc){
+    await json(`${API}/${D[id].arquivarDoc}`,'PATCH',{name:'Resumo - '+D[id].nome.replace(/\//g,'-')+' (anterior '+new Date().toLocaleString('pt-BR').replace(/\//g,'-')+')',appProperties:{k:'resumo-antigo'}});
+    salvar({...D[id],arquivarDoc:null});
+  }
   const i=D[id];let doc=i.doc||(await buscar('resumo-'+id))[0]?.id;
   /* envio "multipart": dados do arquivo + texto marcado como text/plain, para o Drive converter em Google Docs */
   const meta=doc?{}:{name:'Resumo - '+i.nome.replace(/\//g,'-'),mimeType:DOC,parents:[await destino(i)],appProperties:{k:'resumo-'+id}};
@@ -389,17 +393,24 @@ async function transcrever(i,blob){
   try{localStorage.removeItem('parc-'+i.id)}catch{}
   return textos.join('\n\n');
 }
-async function gerarEstudo(id){
-  const i=D[id], prompt=`A partir somente do resumo da aula de ${nomeMat(i.materia)} abaixo, crie exatamente 7 flashcards e 5 questões de múltipla escolha no estilo de prova de medicina, em português. Não invente conteúdo; se não houver conteúdo suficiente, crie menos. Responda só em JSON: {"flashcards":[{"frente":"","verso":""}],"questoes":[{"enunciado":"","alternativas":["","","",""],"correta":0,"explicacao":""}]}. "correta" é o índice (0 a 3) da alternativa certa.\n\n${i.resumo}`;
+/* padrão das questões: edite aqui para mudar o estilo */
+const ESTILO='Padrão de prova de residência médica no Brasil: a maioria das questões deve começar com um caso clínico curto e realista (idade, sexo, queixa, história, exame físico ou laboratório pertinentes) e exigir raciocínio (diagnóstico provável, mecanismo, conduta ou interpretação), não decoreba. Use 4 alternativas plausíveis e só uma correta. Na explicação, diga por que a correta está certa e por que cada uma das outras está errada. O cenário do caso pode ser criado por você, mas o conhecimento cobrado tem de estar no material; se o material for de ciência básica, aplique o mecanismo a uma situação clínica sem exigir conduta que ele não ensine. Não invente doses nem dados que não estejam no material. Nos flashcards, prefira perguntas de aplicação (mini caso ou "por que"), com respostas curtas.';
+async function gerarEstudo(id,substituir){
+  const i=D[id], prompt=`A partir somente do resumo da aula de ${nomeMat(i.materia)} abaixo, crie exatamente 7 flashcards e 5 questões de múltipla escolha, em português. ${ESTILO} Não invente conteúdo; se não houver conteúdo suficiente, crie menos. Responda só em JSON: {"flashcards":[{"frente":"","verso":""}],"questoes":[{"enunciado":"","alternativas":["","","",""],"correta":0,"explicacao":""}]}. "correta" é o índice (0 a 3) da alternativa certa.\n\n${i.resumo}`;
   let texto;
   try{if(!chave())throw Error('sem chave do Gemini');texto=await gerar([{text:prompt}],{responseMimeType:'application/json'})}
-  catch(e){if(!chaveGroq())throw e;msg('Gemini indisponível, criando no Groq…');texto=await textoGroq(prompt.slice(0,13000),true)}
+  catch(e){if(!chaveGroq())throw e;msg('Gemini indisponível, criando no Groq…');texto=await textoGroq(prompt.slice(0,9000),true,4200)}
   let j;try{j=JSON.parse(texto)}catch{throw Error('a IA devolveu flashcards em formato inválido; tente de novo')}
   const base={materia:i.materia,aula:id};
+  const antigos=substituir?[...daAula('card',id),...daAula('questao',id)]:[];
+  if(substituir){if(!j.flashcards?.length||!j.questoes?.length)throw Error('a IA devolveu material incompleto');for(const r of antigos)salvar({...r,del:true})}
   if(!daAula('card',id).length)(j.flashcards||[]).filter(c=>c.frente&&c.verso).slice(0,7).forEach((c,n)=>
     salvar({id:`c-${id}-${n}`,tipo:'card',...base,n,frente:String(c.frente),verso:String(c.verso),degrau:0,prox:dia()}));
   if(!daAula('questao',id).length)(j.questoes||[]).filter(q=>q.enunciado&&Array.isArray(q.alternativas)&&q.alternativas[q.correta]!==undefined).forEach((q,n)=>
     salvar({id:`q-${id}-${n}`,tipo:'questao',...base,n,enunciado:String(q.enunciado),alternativas:q.alternativas.map(String),correta:+q.correta,explicacao:String(q.explicacao||'')}));
+  /* quem já tinha agenda de revisão continua com ela */
+  for(const r of antigos){const novo=D[r.id];if(novo&&!novo.del)salvar({...novo,
+    ...Object.fromEntries(['prox','degrau','feito'].filter(k=>r[k]!==undefined).map(k=>[k,r[k]]))})}
 }
 async function processar(id,refazer,blob){
   if(processando.has(id))return;
@@ -412,8 +423,15 @@ async function processar(id,refazer,blob){
     etapa('Gerando o resumo…');
     const instrucao=`Faça um resumo de estudo, em português, da aula de ${nomeMat(D[id].materia)} abaixo. Use só o que está na transcrição. Escreva em texto simples, sem Markdown, com títulos curtos e tópicos iniciados por "•". No fim, liste em "Conferir" os trechos duvidosos ou que pareçam errados.`;
     let resumo;
-    try{if(!chave())throw Error('sem chave do Gemini');resumo=await gerar([{text:instrucao+'\n\n'+D[id].transcricao}])}
-    catch(e){if(!chaveGroq())throw e;msg('Gemini indisponível, resumindo no Groq…');resumo=await resumoGroq(instrucao,D[id].transcricao)}
+    if(chave())try{
+      etapa('Procurando os slides desta aula…');await atualizarLocais();
+      if(refazer)salvar({...D[id],slidesVistos:[]});
+      const r=await escolherSlides(id), usar=[...new Set([...(refazer?D[id].slides||[]:[]),...r.usar])];
+      if(usar.length){etapa('Gerando o resumo com os slides…');resumo=await resumoComSlides(id,usar)}
+      salvar({...D[id],slides:usar,slidesVistos:[...new Set([...(D[id].slidesVistos||[]),...r.vistos,...usar])]});
+    }catch(e){msg('Sem os slides por enquanto: '+e.message)}
+    if(!resumo)try{if(!chave())throw Error('sem chave do Gemini');resumo=await gerar([{text:instrucao+'\n\n'+D[id].transcricao}])}
+    catch(e){if(!chaveGroq())throw e;salvar({...D[id],slides:[],slidesVistos:[]});msg('Gemini indisponível, resumindo no Groq…');resumo=await resumoGroq(instrucao,D[id].transcricao)}
     salvar({...D[id],resumo,docSujo:true});
     }
     if(!D[id].revisoes)salvar({...D[id],revisoes:agendaRev(D[id].data)});
@@ -519,6 +537,7 @@ async function retomar(){
       if((!chave()&&!chaveGroq())||processando.has(id)||!(locais.has(id)||(i.drive&&logado())))continue;
       await processar(id);
     }
+    await conferirSlides();
   }catch(e){msg('Ficou pendente, vou tentar de novo: '+e.message)}
   finally{retomando=false}
 }
@@ -647,10 +666,10 @@ async function gerarExtra(tipo){
   const escolhidas=[...base].sort(()=>Math.random()-.5).slice(0,8);
   const montar=max=>escolhidas.map((i,k)=>`[AULA ${k} - ${nomeMat(i.materia)}]\n${i.resumo.slice(0,Math.floor(max/escolhidas.length))}`).join('\n\n');
   const qtd=+filtro.qtd;
-  const pedido=max=>`Usando somente os resumos abaixo, crie ${qtd} ${tipo==='card'?'flashcards':'questões de múltipla escolha no estilo de prova de residência médica'} variados, em português, misturando as aulas. Não invente conteúdo. Responda só em JSON: {"itens":[${tipo==='card'?'{"aula":0,"frente":"","verso":""}':'{"aula":0,"enunciado":"","alternativas":["","","",""],"correta":0,"explicacao":""}'}]}. "aula" é o número da aula usada.\n\n${montar(max)}`;
+  const pedido=max=>`Usando somente os resumos abaixo, crie ${qtd} ${tipo==='card'?'flashcards':'questões de múltipla escolha'} variados, em português, misturando as aulas. ${ESTILO} Responda só em JSON: {"itens":[${tipo==='card'?'{"aula":0,"frente":"","verso":""}':'{"aula":0,"enunciado":"","alternativas":["","","",""],"correta":0,"explicacao":""}'}]}. "aula" é o número da aula usada.\n\n${montar(max)}`;
   let texto;
   try{if(!chave())throw Error('sem chave do Gemini');texto=await gerar([{text:pedido(40000)}],{responseMimeType:'application/json'})}
-  catch(e){if(!chaveGroq())throw e;texto=await textoGroq(pedido(8000),true,4500)}
+  catch(e){if(!chaveGroq())throw e;texto=await textoGroq(pedido(7000),true,4500)}
   let j;try{j=JSON.parse(texto)}catch{throw Error('a IA respondeu em formato inválido; tente de novo')}
   const ids=[];
   for(const x of (j.itens||[]).slice(0,qtd)){
@@ -669,32 +688,72 @@ async function subirGemini(blob,mime){
     'X-Goog-Upload-Header-Content-Length':String(blob.size),'X-Goog-Upload-Header-Content-Type':mime,'Content-Type':'application/json'},body:JSON.stringify({file:{display_name:'slide'}})});
   return (await (await fetch(ini.headers.get('X-Goog-Upload-URL'),{method:'POST',headers:{'X-Goog-Upload-Offset':'0','X-Goog-Upload-Command':'upload, finalize'},body:blob})).json()).file;
 }
+const enviados=new Map(), falhasSlide={};
+async function anexarSlide(sid){
+  if(!enviados.has(sid)){
+    const x=D[sid], ps=await partes(sid);let blob;
+    if(ps.length)blob=new Blob(ps.map(p=>p.blob),{type:x.mime});
+    else{if(!logado())throw Error('toque em Sincronizar para ler o slide no Drive');
+      blob=await (await api(x.mime===SLIDES?`${API}/${x.drive}/export?mimeType=application/pdf`:`${API}/${x.drive}?alt=media`)).blob()}
+    enviados.set(sid,(await subirGemini(blob,'application/pdf')).uri);
+  }
+  return {file_data:{mime_type:'application/pdf',file_uri:enviados.get(sid)}};
+}
+/* slides da pasta que ainda não foram comparados com esta aula */
+const slidesNovos=i=>slidesDe(i).filter(x=>!(i.slidesVistos||[]).includes(x.id)&&(x.drive||locais.has(x.id))).slice(0,6);
+async function escolherSlides(id){
+  const i=D[id], novos=slidesNovos(i);if(!novos.length)return {usar:[],vistos:[]};
+  const pedido=[];
+  for(const [k,x] of novos.entries())pedido.push({text:`SLIDE ${k}: ${x.nome}`},await anexarSlide(x.id));
+  const t=i.transcricao, meio=Math.floor(t.length/2);
+  pedido.push({text:`Abaixo há trechos da transcrição de uma aula de ${nomeMat(i.materia)}. Quais dos slides acima são desta mesma aula (mesmo tema específico, não apenas a mesma matéria)? Na dúvida, não inclua. Responda só em JSON: {"usar":[números dos slides]}.\n\n${t.slice(0,5000)}\n[...]\n${t.slice(meio,meio+3000)}`});
+  const j=JSON.parse(await gerar(pedido,{responseMimeType:'application/json'}));
+  return {usar:(j.usar||[]).map(n=>novos[n]?.id).filter(Boolean),vistos:novos.map(x=>x.id)};
+}
+async function resumoComSlides(id,ids){
+  const anexos=[];for(const sid of ids)anexos.push(await anexarSlide(sid));
+  const i=D[id];
+  return gerar([...anexos,{text:`Os anexos são os slides da aula de ${nomeMat(i.materia)}. Abaixo está a transcrição automática, que pode ter erros. Faça um resumo de estudo em português do que foi dado na aula, usando os slides para corrigir nomes, termos, doses e valores mal transcritos. Texto simples, sem Markdown, com títulos curtos e tópicos iniciados por "•". No fim, liste em "Conferir" tudo em que a fala e o slide parecem divergir ou que continue duvidoso, sem escolher sozinho.\n\n${i.transcricao}`}]);
+}
+/* refaz resumo, flashcards e questões; o Doc anterior é preservado com "(anterior)" no nome */
+async function aplicarSlides(id,ids,vistos){
+  const etapa=t=>{processando.set(id,t);msg(t);if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()};
+  etapa('Corrigindo a aula com os slides…');
+  const resumo=await resumoComSlides(id,ids), i=D[id];
+  salvar({...i,resumo,docSujo:true,slides:ids,slidesVistos:[...new Set([...(i.slidesVistos||[]),...vistos])],
+    ...(i.doc&&{doc:null,arquivarDoc:i.doc}),refazerEstudo:true});
+  etapa('Refazendo flashcards e questões…');await gerarEstudo(id,true);
+  salvar({...D[id],refazerEstudo:false});
+  if(logado()){etapa('Salvando o resumo no Drive…');await sync()}
+  msg(`Aula "${D[id].nome}" corrigida com os slides.`);
+}
 async function corrigirComSlides(id,ids){
   if(!chave())throw Error('a correção com slides precisa da chave do Gemini');
   if(processando.has(id))return;
-  const etapa=t=>{processando.set(id,t);msg(t);render()};
-  try{
-    const anexos=[];
-    for(const sid of ids){const x=D[sid];etapa('Lendo '+x.nome+'…');
-      const ps=await partes(sid);let blob;
-      if(ps.length)blob=new Blob(ps.map(p=>p.blob),{type:x.mime});
-      else{await entrar();blob=await (await api(x.mime===SLIDES?`${API}/${x.drive}/export?mimeType=application/pdf`:`${API}/${x.drive}?alt=media`)).blob()}
-      const f=await subirGemini(blob,'application/pdf');anexos.push({file_data:{mime_type:'application/pdf',file_uri:f.uri}});
-    }
-    etapa('Conferindo a aula com os slides…');
+  try{await aplicarSlides(id,ids,slidesDe(D[id]).map(x=>x.id))}
+  finally{processando.delete(id);render()}
+}
+/* automático: aulas já resumidas cujo slide chegou depois */
+async function conferirSlides(){
+  if(!chave())return;
+  await atualizarLocais();
+  for(const {id} of vivos('item').filter(i=>i.classe==='aula'&&i.transcricao&&i.resumo)){
     const i=D[id];
-    const resumo=await gerar([...anexos,{text:`Os anexos são os slides da aula de ${nomeMat(i.materia)}. Abaixo está a transcrição automática, que pode ter erros. Faça um resumo de estudo em português do que foi dado na aula, usando os slides para corrigir nomes, termos, doses e valores mal transcritos. Texto simples, sem Markdown, com títulos curtos e tópicos iniciados por "•". No fim, liste em "Conferir" tudo em que a fala e o slide parecem divergir ou que continue duvidoso, sem escolher sozinho.\n\n${i.transcricao}`}]);
-    salvar({...D[id],resumo,docSujo:true,slides:ids});
-    for(const r of [...daAula('card',id),...daAula('questao',id)])salvar({...r,del:true});
-    etapa('Refazendo flashcards e questões…');await gerarEstudo(id);
-    if(logado()){etapa('Salvando o resumo no Drive…');await sync()}
-    msg('Resumo conferido com os slides.');
-  }finally{processando.delete(id);render()}
+    if(processando.has(id)||(falhasSlide[id]||0)>=3||(!i.refazerEstudo&&!slidesNovos(i).length))continue;
+    try{
+      processando.set(id,'Conferindo slides…');
+      if(i.refazerEstudo){await gerarEstudo(id,true);salvar({...D[id],refazerEstudo:false})}
+      const r=await escolherSlides(id);
+      if(r.usar.length)await aplicarSlides(id,[...new Set([...(D[id].slides||[]),...r.usar])],r.vistos);
+      else if(r.vistos.length)salvar({...D[id],slidesVistos:[...(D[id].slidesVistos||[]),...r.vistos]});
+    }catch(e){falhasSlide[id]=(falhasSlide[id]||0)+1;msg('Não consegui conferir os slides agora: '+e.message)}
+    finally{processando.delete(id);if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()}
+  }
 }
 function blocoSlides(i){
   if(!i.transcricao)return '';
   const l=slidesDe(i);
-  return `<h2>Conferir com os slides</h2>`+(l.length?l.map(x=>`<div><input type="checkbox" style="width:auto" data-slide="${x.id}" ${(i.slides?i.slides.includes(x.id):x.data===i.data)?'checked':''}> ${esc(x.nome)}</div>`).join('')+`<div class="acoes">${botao('corrigir','Corrigir resumo com os slides marcados',`data-id="${i.id}"`)}</div>`:'<small>Envie o PDF do slide para a pasta deste bimestre.</small>');
+  return `<h2>Slides desta aula</h2>`+(l.length?l.map(x=>`<div><input type="checkbox" style="width:auto" data-slide="${x.id}" ${(i.slides?i.slides.includes(x.id):x.data===i.data)?'checked':''}> ${esc(x.nome)}</div>`).join('')+`<div class="acoes">${botao('corrigir','Refazer com os slides marcados',`data-id="${i.id}"`)}</div>`:'<small>Envie o PDF do slide para a pasta deste bimestre; a correção é feita sozinha.</small>')+(i.slides?.length?`<small>Resumo corrigido com: ${esc(i.slides.map(x=>D[x]?.nome).filter(Boolean).join(', '))}</small>`:'');
 }
 function inicio(){
   /* só o que vence hoje ou ficou atrasado; no máximo a próxima revisão de cada aula */
@@ -882,7 +941,7 @@ $('#arquivo').onchange=async e=>{
       await guardar(i.id,f);salvar(i);
     }
     await atualizarLocais();render();
-    await entrar();msg('Enviando…');await sync();
+    await entrar();msg('Enviando…');await sync();setTimeout(retomar);
   }catch(err){msg('Arquivo guardado neste aparelho. Envio falhou: '+err.message)}
   render();
 };
