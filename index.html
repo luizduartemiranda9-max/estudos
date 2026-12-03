@@ -45,6 +45,7 @@ label{display:block;margin:12px 0;color:var(--mut);font-size:.9rem}
 .evento{text-decoration:none;color:var(--fg)}
 button,.btn,select,input:not([type=checkbox]){min-height:44px}
 input[type=checkbox]{width:22px;height:22px;vertical-align:middle;margin:8px 6px 8px 0}
+.item-marca{flex-wrap:nowrap;justify-content:flex-start;align-items:flex-start;color:var(--fg);font-size:1rem;margin:0 0 8px}.item-marca input{flex:none;margin:2px 4px 0 0}
 button,.btn,.pasta,.evento,summary{touch-action:manipulation}
 header{padding-top:max(14px,env(safe-area-inset-top))}
 #barra{bottom:max(12px,env(safe-area-inset-bottom))}
@@ -58,6 +59,17 @@ header{padding-top:max(14px,env(safe-area-inset-top))}
   .flash{font-size:1.4rem;padding:48px 28px}
   textarea{min-height:220px}
 }
+.secao{border:1px solid #404040;border-radius:18px;padding:0 16px 16px;margin:20px 0;background:#070707}
+.secao>h2{display:flex;align-items:center;gap:10px;margin:0 -16px 16px;padding:14px 16px;background:#151515;border-bottom:1px solid #404040;border-radius:17px 17px 0 0;font-size:1.1rem;letter-spacing:.01em}
+.secao>h2::before{filter:grayscale(1);font-size:1.15rem}
+.s-plano>h2::before{content:'📅'}.s-pastas>h2::before{content:'📁'}.s-revisoes>h2::before{content:'🔁'}.s-flash>h2::before{content:'🃏'}.s-questoes>h2::before{content:'📝'}.s-meu>h2::before{content:'📊'}
+.secao .pasta,.secao .caixa,.secao .linha{background:#121212;border-color:#333}
+.secao .caixa .caixa{background:#0a0a0a}
+.secao>.acoes:last-child{margin:14px 0 0;padding-top:14px;border-top:1px solid #2a2a2a}
+.secao>:last-child{margin-bottom:0}
+.secao .progresso{padding-bottom:14px;border-bottom:1px solid #2a2a2a;margin-bottom:14px}
+.s-pastas .pasta{text-align:center;padding:18px 10px;transition:border-color .15s}.s-pastas .pasta:hover{border-color:#fff}
+.s-flash .flash{min-height:130px;display:flex;flex-direction:column;justify-content:center;text-align:center}
 </style>
 </head>
 <body>
@@ -788,7 +800,7 @@ const nomeMat=m=>D[m]?.nome??'';
 
 function flashInicio(){
   const fila=cardsHoje(),c=fila[0],feitos=feitosHoje('card');
-  const topo=`<h2>Flashcards de hoje · ${fila.length}</h2>`+pizza(feitos,feitos+fila.length), gerenciar='<div class="acoes"><a class="btn" href="#/treino/card">Gerar flashcards extras</a><a class="btn" href="#/flash">Criar e gerenciar cards</a></div>';
+  const topo=`<h2>Flashcards de hoje · ${fila.length}</h2>`+pizza(feitos,feitos+fila.length), gerenciar='<div class="acoes"><a class="btn" href="#/treino/card">Gerar flashcards extras</a><a class="btn" href="#/flash">Criar cards</a><a class="btn" href="#/gerenciar/card">Gerenciar flashcards</a></div>';
   if(!c)return topo+'<small>Nenhum flashcard para hoje.</small>'+gerenciar;
   return topo+`<div class="caixa flash"><small>${selo(c)}${esc(nomeMat(c.materia))}${c.aula?' · '+esc(D[c.aula].nome):''}</small>${esc(virado?c.verso:c.frente)}</div><div class="acoes">${virado?
     botao('virar','Ver pergunta')+botao('nota','Errei',`data-id="${c.id}" data-n="0"`)+botao('nota','Difícil',`data-id="${c.id}" data-n="1"`)+botao('nota','Fácil',`data-id="${c.id}" data-n="2"`,'pri'):botao('virar','Virar','','pri')}</div>`+gerenciar;
@@ -805,7 +817,28 @@ function questoesInicio(){
   if(!q){q=fila[0];if(!q){q=erros[0];emErro=!!q}atualQ=q?.id??null}else emErro=!!q.emCaderno;
   return `<h2>${emErro?'Caderno de erros · '+total:'Questões de hoje · '+fila.length}</h2>`+pizza(feitas,feitas+fila.length)+
     (q?questaoHTML(q,'')+(respostas[q.id]!==undefined?`<div class="acoes">${botao('proxima','Próxima','','pri')}</div>`:''):'<small>Nenhuma questão pendente hoje.</small>')+
-    `<div class="acoes"><a class="btn" href="#/treino/questao">Gerar questões extras</a><a class="btn" href="#/erros">Caderno de erros (${total})</a></div>`;
+    `<div class="acoes"><a class="btn" href="#/treino/questao">Gerar questões extras</a><a class="btn" href="#/erros">Caderno de erros (${total})</a><a class="btn" href="#/gerenciar/questao">Gerenciar questões</a></div>`;
+}
+/* gerenciar: escolher por matéria, marcar e apagar flashcards ou questões */
+let gMateria='';const marcados=new Set();
+const doTipo=tipo=>vivos(tipo).filter(x=>!gMateria||x.materia===gMateria);
+function telaGerenciar(tipo){
+  const nome=tipo==='card'?'flashcards':'questões', um=tipo==='card'?'todos':'todas';
+  const todosDoTipo=vivos(tipo), comItens=new Set(todosDoTipo.map(x=>x.materia));
+  if(gMateria&&!comItens.has(gMateria))gMateria='';
+  const lista=doTipo(tipo).sort((a,b)=>nomeMat(a.materia).localeCompare(nomeMat(b.materia))||a.id.localeCompare(b.id,'pt',{numeric:true}));
+  const opcoes=[['',`Todas as matérias (${todosDoTipo.length})`],...[...comItens].map(m=>[m,`${nomeMat(m)} · ${D[D[m].pai]?.nome||''} (${todosDoTipo.filter(x=>x.materia===m).length})`]).sort((a,b)=>a[1].localeCompare(b[1]))];
+  return caminho()+`<h1>Gerenciar ${nome}</h1>
+  <div class="acoes"><a class="btn ${tipo==='card'?'pri':''}" href="#/gerenciar/card">Flashcards</a><a class="btn ${tipo==='card'?'':'pri'}" href="#/gerenciar/questao">Questões</a></div>
+  ${seletor('gMat','Matéria',opcoes,gMateria)}
+  ${lista.length?`<div class="acoes">${botao('marcarTodos','Marcar '+um+' da lista',`data-id="${tipo}"`)}${botao('desmarcar','Desmarcar')}${botao('apagarMarcados',`Apagar marcad${tipo==='card'?'os':'as'} (<span id="nMarc">${lista.filter(x=>marcados.has(x.id)).length}</span>)`,`data-id="${tipo}"`,'perigo')}</div>`:''}
+  ${lista.map(x=>`<label class="linha item-marca"><input type="checkbox" data-marca="${x.id}" ${marcados.has(x.id)?'checked':''}><span>${esc(tipo==='card'?x.frente:x.enunciado)}<small>${esc(nomeMat(x.materia))}${x.aula&&D[x.aula]?' · '+esc(D[x.aula].nome):''}${x.extra?' · extra':''}${x.erro?' · no caderno de erros':''}</small><small>${esc(tipo==='card'?x.verso:'Resposta: '+(x.alternativas?.[x.correta]??''))}</small></span></label>`).join('')||`<p><small>Não há ${nome} aqui.</small></p>`}
+  ${todosDoTipo.length?`<h2>Apagar tudo</h2><small>Apaga ${um} ${tipo==='card'?'os':'as'} ${nome} de ${um} as matérias. Não dá para desfazer.</small><div class="acoes">${botao('apagarTudo',`Apagar ${um} ${tipo==='card'?'os':'as'} ${nome} (${todosDoTipo.length})`,`data-id="${tipo}"`,'perigo')}</div>`:''}`;
+}
+function apagarVarios(lista){
+  for(const r of lista)D[r.id]={...r,del:true,u:Date.now()};
+  persistir();agendar();marcados.clear();atualQ=null;sessao={ids:[],tipo:'',k:0};virado=false;
+  msg(lista.length+' item(ns) apagado(s).');
 }
 function telaErros(){
   const l=vivos('questao').filter(q=>q.erro);
@@ -975,6 +1008,8 @@ function blocoPendentes(){
   return `<div class="caixa"><b>Na fila da IA: ${l.length}</b>${l.map(i=>`<div class="acoes" style="align-items:center;justify-content:space-between"><small style="flex:1;min-width:200px">${esc(i.nome)} · ${esc(processando.get(i.id)||(/quota|limite|limit|demand/i.test(motivos[i.id]||'')?'limite ou sobrecarga; esperando voltar':motivos[i.id])||'esperando a vez')}</small>${botao('cancelar','Cancelar',`data-id="${i.id}"`,'perigo')}</div>`).join('')}
   <small>O que já foi feito fica salvo. Continua sozinho enquanto o site estiver aberto.</small><div class="acoes">${botao('tentar','Tentar agora')}</div></div>`;
 }
+/* cada parte da página principal num quadro próprio, com título e ícone */
+const secao=(nome,html)=>`<section class="secao s-${nome}">${html}</section>`;
 function inicio(){
   /* só o que vence hoje ou ficou atrasado; no máximo a próxima revisão de cada aula */
   const hoje=vivos('item').flatMap(i=>{const n=(i.revisoes||[]).findIndex(r=>!r.feita);return n>=0&&i.revisoes[n].data<=dia()?[{i,n,r:i.revisoes[n]}]:[]})
@@ -983,14 +1018,16 @@ function inicio(){
   const revFeitas=vivos('item').reduce((n,i)=>n+(i.revisoes||[]).filter(r=>r.feitaEm===dia()).length,0);
   const feitos=new Set(todos('log').map(l=>l.data));let seq=0;for(let n=feitos.has(dia())?0:-1;feitos.has(dia(n));n--)seq++;
   const linhaRev=x=>`<div class="linha"><span><a href="#/aula/${x.i.id}">${esc(x.i.nome)}</a><small>${esc(nomeMat(x.i.materia))} · ${x.n+1}ª revisão${x.r.data<dia()?' · atrasada desde '+dataBR(x.r.data):''}</small><span class="acoes">${x.i.resumo?`<a class="btn" href="#/aula/${x.i.id}">Resumo</a>`:''}${atalhos(x.i.id)}</span></span>${botao('revisar','✓ Feita',`data-id="${x.i.id}" data-n="${x.n}"`,'pri')}</div>`;
-  return blocoPendentes()+planoDoDia()+`<h2>Minhas pastas</h2><div class="grade">${todos('ano').sort((a,b)=>a.ordem-b.ordem).map(a=>card('#/ano/'+a.id,'📁',a.nome,materias(a.id).length+' matérias')).join('')}</div>
-  <div class="acoes">${botao('novoAno','+ Ano')}</div>
-  <h2>Revisões de hoje · ${hoje.length}</h2>${pizza(revFeitas,revFeitas+hoje.length)}${hoje.map(linhaRev).join('')||'<small>Nenhuma revisão para hoje.</small>'}
-  ${flashInicio()}
-  ${questoesInicio()}
-  <h2>Meu progresso</h2><div class="nums">
+  const pastasAno=todos('ano').sort((a,b)=>a.ordem-b.ordem).map(a=>card('#/ano/'+a.id,'📁',a.nome,materias(a.id).length+' matérias')).join('');
+  return blocoPendentes()
+    +secao('plano',planoDoDia())
+    +secao('pastas',`<h2>Minhas pastas</h2><div class="grade">${pastasAno}</div><div class="acoes">${botao('novoAno','+ Ano')}</div>`)
+    +secao('revisoes',`<h2>Revisões de hoje · ${hoje.length}</h2>${pizza(revFeitas,revFeitas+hoje.length)}${hoje.map(linhaRev).join('')||'<small>Nenhuma revisão para hoje.</small>'}`)
+    +secao('flash',flashInicio())
+    +secao('questoes',questoesInicio())
+    +secao('meu',`<h2>Meu progresso</h2><div class="nums">
     <div class="caixa"><strong>${aulas.ok}/${aulas.total}</strong>aulas estudadas${barra(aulas.p)}</div>
-    <div class="caixa"><strong>${seq}</strong>dias seguidos estudando</div></div>`;
+    <div class="caixa"><strong>${seq}</strong>dias seguidos estudando</div></div>`);
 }
 function telaAno(id){
   const a=D[id];
@@ -1103,10 +1140,10 @@ const telaConfig=()=>caminho()+`<h1>Configuração</h1><label>ID do cliente OAut
 function render(){
   const [,t,x,y]=location.hash.split('/');
   const ok=id=>D[id]&&!D[id].del;
-  const telas={ano:()=>ok(x)&&telaAno(x),materia:()=>ok(x)&&telaMateria(x),bim:()=>ok(x)&&telaBim(x,y,location.hash.split('/')[4]),aula:()=>ok(x)&&ok(D[x].materia)&&telaAula(x),flash:()=>telaFlash(x),pratica:()=>ok(x)&&telaPratica(x),quiz:()=>ok(x)&&telaQuiz(x),treino:()=>telaTreino(x==='questao'?'questao':'card'),erros:telaErros,config:telaConfig};
+  const telas={ano:()=>ok(x)&&telaAno(x),materia:()=>ok(x)&&telaMateria(x),bim:()=>ok(x)&&telaBim(x,y,location.hash.split('/')[4]),aula:()=>ok(x)&&ok(D[x].materia)&&telaAula(x),flash:()=>telaFlash(x),pratica:()=>ok(x)&&telaPratica(x),quiz:()=>ok(x)&&telaQuiz(x),gerenciar:()=>telaGerenciar(x==='questao'?'questao':'card'),treino:()=>telaTreino(x==='questao'?'questao':'card'),erros:telaErros,config:telaConfig};
   $('#app').innerHTML=(telas[t]&&telas[t]())||inicio();
 }
-addEventListener('hashchange',()=>{virado=false;respostas={};atualQ=null;sessao={ids:[],tipo:'',k:0};
+addEventListener('hashchange',()=>{marcados.clear();virado=false;respostas={};atualQ=null;sessao={ids:[],tipo:'',k:0};
   const [,t,id]=location.hash.split('/');
   render();scrollTo(0,0)});
 
@@ -1169,6 +1206,15 @@ const acoes={
     for(const l of $('#fc').value.split('\n')){const [f,...v]=l.split(';');if(f.trim()&&v.join(';').trim()){salvar({id:novoId(),tipo:'card',materia,frente:f.trim(),verso:v.join(';').trim(),prox:dia(),int:0});n++}}
     msg(n?n+' card(s) criado(s).':'Use o formato: pergunta ; resposta')},
   tentar(){gravarLocal('pausas',{});retomar()},
+  marcarTodos(tipo){for(const x of doTipo(tipo))marcados.add(x.id)},
+  desmarcar(){marcados.clear()},
+  apagarMarcados(tipo){
+    const l=doTipo(tipo).filter(x=>marcados.has(x.id));
+    if(!l.length)throw Error('marque o que quer apagar');
+    if(confirm(`Apagar ${l.length} ${tipo==='card'?'flashcard(s)':'questão(ões)'}? Não dá para desfazer.`))apagarVarios(l)},
+  apagarTudo(tipo){
+    const l=vivos(tipo);
+    if(confirm(`Apagar TUDO: ${l.length} ${tipo==='card'?'flashcards':'questões'} de todas as matérias? Não dá para desfazer.`))apagarVarios(l)},
   retranscrever(id){
     if(!confirm('Transcrever o áudio outra vez? Resumo, flashcards e questões desta aula serão refeitos. No arquivo do bimestre a versão nova entra no final, sem apagar a antiga.'))return;
     try{localStorage.removeItem('parc-'+id);localStorage.removeItem('resg-'+id);Object.keys(localStorage).filter(k=>k.startsWith('groq-'+id+'-')).forEach(k=>localStorage.removeItem(k))}catch{}
@@ -1195,6 +1241,9 @@ document.addEventListener('click',async e=>{
   try{await acoes[b.dataset.a](b.dataset.id,b.dataset.n);if(b.dataset.a!=='pedido')render()}catch(err){msg('Falha: '+err.message)}
 });
 document.addEventListener('change',e=>{
+  if(e.target.id==='gMat'){gMateria=e.target.value;marcados.clear();render();return}
+  const m=e.target.dataset.marca;
+  if(m){e.target.checked?marcados.add(m):marcados.delete(m);const n=$('#nMarc');if(n)n.textContent=marcados.size;return}
   const campo={tAno:'ano',tMateria:'materia',tBim:'bim',tQtd:'qtd'}[e.target.id];
   if(campo){filtro[campo]=e.target.value;if(campo==='ano')filtro.materia='';render()}
 });
