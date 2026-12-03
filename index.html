@@ -70,6 +70,14 @@ header{padding-top:max(14px,env(safe-area-inset-top))}
 .secao .progresso{padding-bottom:14px;border-bottom:1px solid #2a2a2a;margin-bottom:14px}
 .s-pastas .pasta{text-align:center;padding:18px 10px;transition:border-color .15s}.s-pastas .pasta:hover{border-color:#fff}
 .s-flash .flash{min-height:130px;display:flex;flex-direction:column;justify-content:center;text-align:center}
+.errado{margin-top:10px;text-align:right}.errado button{font-size:.85rem;color:var(--mut);padding:6px 10px}
+.s-desempenho>h2::before{content:'🎯'}
+.ruim{--nivel:#ff5a5f}.medio{--nivel:#ffc53d}.bom{--nivel:#3ecf6e}.pouco{--nivel:#777}
+.desemp{display:block;text-decoration:none;color:var(--fg);background:#121212;border:1px solid #333;border-left:5px solid var(--nivel);border-radius:12px;padding:12px 14px;margin-bottom:10px}
+.desemp .topo{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}.desemp i{font-style:normal;font-weight:400;color:var(--mut);font-size:.85rem}
+.desemp em{font-style:normal;font-weight:700;color:var(--nivel)}
+.desemp .trilho{display:block;height:12px;margin:8px 0 6px;background:var(--bd);border-radius:8px;overflow:hidden}.desemp .trilho span{display:block;height:100%;background:var(--nivel)}
+.legenda{margin-top:12px}.legenda span{color:var(--nivel)}
 </style>
 </head>
 <body>
@@ -296,12 +304,12 @@ const DOC='application/vnd.google-apps.document';
 const MD='text/markdown';
 const gid=(materia,bim)=>`g-${materia}-${bim}`;
 const versao=i=>i.resumoV||1;
-const faltaNoGeral=i=>!!i.resumo&&i.noGeral!==versao(i);
+const faltaNoGeral=i=>!!i.resumo&&!i.semRevisao&&i.noGeral!==versao(i);
 const paraMd=t=>t.replace(/^([ \t]*)•[ \t]*/gm,(m,e)=>e+e+'- ');
 const exportarMd=async doc=>(await (await api(`${API}/${doc}/export?mimeType=${encodeURIComponent(MD)}`)).text()).replace(/^\uFEFF/,'').replace(/\r/g,'').trimEnd();
 /* acrescenta no final do arquivo do bimestre; o que já está lá é lido e mantido */
 async function juntarNoGeral(materia,bim){
-  const id=gid(materia,bim), do_bim=vivos('item').filter(i=>i.materia===materia&&i.bim===bim&&i.resumo&&!processando.get(i.id)?.startsWith('Gerando')).sort((a,b)=>a.data.localeCompare(b.data)||a.id.localeCompare(b.id));
+  const id=gid(materia,bim), do_bim=vivos('item').filter(i=>i.materia===materia&&i.bim===bim&&i.resumo&&!i.semRevisao&&!processando.get(i.id)?.startsWith('Gerando')).sort((a,b)=>a.data.localeCompare(b.data)||a.id.localeCompare(b.id));
   let doc=D[id]?.doc||(await buscar('resumo-geral-'+id))[0]?.id, meta=null;
   if(doc)try{meta=await (await api(`${API}/${doc}?fields=trashed,modifiedTime`)).json()}catch(e){if(!/ 404/.test(e.message))throw e}
   if(!meta||meta.trashed)doc=null;
@@ -319,7 +327,7 @@ async function juntarNoGeral(materia,bim){
     let r=i.resumo;
     /* aula antiga, com Doc próprio: leva o texto de lá, com o que você tiver editado */
     if(i.doc&&!i.resumoV)try{r=await exportarMd(i.doc)}catch{}
-    texto+=`${texto?'\n\n---\n\n':''}*Aula: ${i.nome} · ${dataBR(i.data)}${doc&&i.noGeral?' (versão nova; a anterior continua acima)':''}*\n\n${paraMd(r)}`;
+    texto+=`${texto?'\n\n---\n\n':''}*Aula: ${i.nome} · ${dataBR(i.data)}${doc&&i.noGeral?' (versão nova; a anterior continua acima)':''}*\n\n${continuar(paraMd(r),ultimoTopico(texto))}`;
   }
   const dados_=doc?{}:{name:nome,mimeType:DOC,parents:[separa(materia)?await subpasta({materia,bim},'r'):await pastaBim({materia,bim})],appProperties:{k:'resumo-geral-'+id}};
   const corte='central'+novoId();
@@ -535,7 +543,8 @@ async function transcrever(i,blob){
   return textos.join('\n\n');
 }
 /* o que entra no resumo: edite aqui para mudar o filtro */
-const FOCO='A gravação é de uma sala de aula e a transcrição pode misturar a aula com conversas paralelas. Considere apenas o conteúdo da matéria: a explicação do professor, os exemplos e casos clínicos, as dicas sobre prova e as perguntas de alunos sobre o tema junto com a resposta. Ignore conversas paralelas, assuntos pessoais, chamada, avisos sem relação com o estudo, brincadeiras e ruídos. Se houver aviso de prova, trabalho ou prazo, coloque em "Avisos". Se um trecho for da matéria mas você tiver dúvida de quem falou ou se está certo, não descarte: coloque em "Conferir". Não use estrelas nem afirme que algo cai na prova: essa marcação é feita pelo próprio site.';
+const FOCO='A gravação é de uma sala de aula e a transcrição pode misturar a aula com conversas paralelas. Considere apenas o conteúdo da matéria: a explicação do professor, os exemplos e casos clínicos, as dicas sobre prova e as perguntas de alunos sobre o tema junto com a resposta. Ignore conversas paralelas, assuntos pessoais, chamada, avisos sem relação com o estudo, brincadeiras e ruídos. Se houver aviso de prova, trabalho ou prazo, coloque em "Avisos"; se não houver, não crie essa seção. Se um trecho for da matéria mas você tiver dúvida de quem falou ou se está certo, não descarte: coloque em "Conferir". Não use estrelas nem afirme que algo cai na prova: essa marcação é feita pelo próprio site.';
+const FIEL='REGRA PRINCIPAL: escreva somente o que o professor disse na transcrição ou o que está escrito nos slides anexados. Não complete com conhecimento próprio, mesmo que pareça correto. Em tabelas, não preencha células com informação que não foi dita nem está no slide; tire a coluna ou a linha. Não crie conexões clínicas, casos, exemplos, alertas, dicas de prova nem seções de perguntas. Se o professor deixar uma pergunta sem resposta, copie a pergunta e escreva "sem resposta na aula".';
 /* organização do resumo, no padrão dos seus resumos: edite aqui para mudar */
 const FORMATO=`Escreva em Markdown, organizado assim:
 # Tópico 1: título do assunto (pode começar com um emoji ligado ao tema)
@@ -543,18 +552,38 @@ const FORMATO=`Escreva em Markdown, organizado assim:
 - **Termo:** explicação direta, com **em negrito** o que é essencial (mecanismos, fármacos, valores, condutas)
     - subitens com 4 espaços de recuo
 Use tabela quando houver comparação entre dois ou mais itens (classes, tipos, células, fármacos). Use lista numerada para etapas e sequências. Separe os subtópicos com uma linha "---". Quando o professor ou o slide fizerem uma ligação com a clínica, destaque com "> 📌 **Conexão Clínica:** ...". Para contraindicação ou erro perigoso, "> 🚫 **Atenção:** ...". Numere os tópicos em sequência. Não escreva introdução nem despedida. Termine com "## Conferir", listando os trechos duvidosos.`;
-/* numeração contínua mesmo quando o resumo é feito em partes */
-const renumerar=md=>{let t=0,s=0;return md.split('\n').map(l=>
-  /^#{1,2} .*T[óo]pico \d+/.test(l)?(s=0,l.replace(/T[óo]pico \d+/,'Tópico '+(++t))):/^## \d+\.\d+/.test(l)&&t?l.replace(/\d+\.\d+/,t+'.'+(++s)):l).join('\n')};
+/* títulos sempre "Tópico N", subtítulos N.M e listas numeradas começando em 1 */
+const renumerar=md=>{let t=0,n=0;const listas={};return md.split('\n').map(l=>{
+  const h=l.match(/^(#{1,2}) +(.*)$/);
+  if(h){for(const k in listas)delete listas[k];
+    let resto=h[2].replace(/\*\*/g,'').trim();
+    const emoji=(resto.match(/^(?:\p{Extended_Pictographic}\uFE0F?\s*)+/u)||[''])[0];
+    resto=resto.slice(emoji.length).replace(/^(?:\d\uFE0F?\u20E3\s*)+/,'').replace(/^t[óo]pico\s*\d*\s*[:.\-–—]?\s*/i,'').replace(/^\d+(\.\d+)*[.):]?\s+/,'');
+    if(/^(conferir|avisos)\b/i.test(resto))return '## '+resto;
+    if(h[1]==='#'){n=0;return `# ${emoji}Tópico ${++t}: ${resto}`}
+    return t?`## ${t}.${++n} ${emoji}${resto}`:l}
+  if(!l.trim())return l;
+  const ind=l.length-l.trimStart().length, item=l.match(/^(\s*)\d+([.)]) (.*)$/);
+  for(const k in listas)if(+k>ind||(!item&&+k>=ind))delete listas[k];
+  return item?`${item[1]}${listas[ind]=(listas[ind]||0)+1}${item[2]} ${item[3]}`:l}).join('\n')};
+/* no arquivo do bimestre os tópicos continuam de onde a aula anterior parou */
+const ultimoTopico=md=>Math.max(0,...[...md.matchAll(/^#{1,2} .*?T[óo]pico (\d+)/gm)].map(m=>+m[1]));
+const continuar=(md,base)=>md.replace(/^(# .*?T[óo]pico )(\d+)/gm,(m,a,k)=>a+(+k+base)).replace(/^(## )(\d+)(\.\d+)/gm,(m,a,k,r)=>a+(+k+base)+r);
 /* o destaque de prova não é decidido pela IA: só vale o que está dito na transcrição, citado ao pé da letra */
 const TITULO_PROVA='> 📢 **Alerta de conteúdo de prova (palavras do professor):**';
 const SINAL=/\b(cai|cair|caira|caiu|vai estar|vai ter|estara)\b[^.!?]{0,30}\b(na|em|nessa|nesta) (minha |nossa )?prova\b|\b(vou|vamos|irei) (cobrar|perguntar)\b|\b(vai ser|sera) cobrad[oa]\b|\b(importante|atencao) (para|pra) (a )?prova\b|\bquestao (de|da|na|para a|pra) prova\b|\b(isso|isto) (e|vai ser) (questao de )?prova\b/;
+const PARALELA=/\bguard\w+ (o|os) celular|\blista de (chamada|presenca)|\b(gente|pessoal|galera) (do|ai do) fundo|\bo jogo\b|\bsilencio\b|\bintervalo\b/;
 const semAcento=x=>x.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 function falasDeProva(transcricao){
   const f=String(transcricao||'').split(/(?<=[.!?])\s+|\n+/).map(x=>x.trim()).filter(Boolean), usar=new Set();
   f.forEach((x,k)=>{const n=semAcento(x);if(!SINAL.test(n)||/\bnao (vai |vou |sera )?(cai|cair|cobrar|cobrado)/.test(n))return;
-    /* a frase anterior e a seguinte costumam trazer o assunto */
-    for(const j of [k-1,k,k+1])if(f[j])usar.add(j)});
+    usar.add(k);
+    const pegar=j=>{if(!f[j]||PARALELA.test(semAcento(f[j])))return false;usar.add(j);return true};
+    /* "isso vai cair": o assunto veio antes. "atenção para a prova": vem depois. Nos outros casos, os dois lados */
+    if(/^(e |entao |mas )?(isso|isto|esse|essa)\b/.test(n))pegar(k-1);
+    else if(/\batencao (para|pra) (a )?prova\b/.test(n)){for(let j=k+1;j<=k+3&&pegar(j);j++);}
+    else{pegar(k-1);pegar(k+1)}
+  });
   const trechos=[];let ant=-2;
   for(const k of [...usar].sort((a,b)=>a-b)){if(k===ant+1)trechos[trechos.length-1]+=' '+f[k];else trechos.push(f[k]);ant=k}
   return trechos;
@@ -567,6 +596,29 @@ const PRIORIDADE=' As falas marcadas com ⭐ no topo são o que o professor diss
 const selo=x=>x.prova?'⭐ Cai na prova · ':'';
 /* padrão das questões: edite aqui para mudar o estilo */
 const ESTILO='Padrão de prova de residência médica no Brasil: a maioria das questões deve começar com um caso clínico curto e realista (idade, sexo, queixa, história, exame físico ou laboratório pertinentes) e exigir raciocínio (diagnóstico provável, mecanismo, conduta ou interpretação), não decoreba. Use 4 alternativas plausíveis e só uma correta. Na explicação, diga por que a correta está certa e por que cada uma das outras está errada. O cenário do caso pode ser criado por você, mas o conhecimento cobrado tem de estar no material; se o material for de ciência básica, aplique o mecanismo a uma situação clínica sem exigir conduta que ele não ensine. Não invente doses nem dados que não estejam no material. Nos flashcards, prefira perguntas de aplicação (mini caso ou "por que"), com respostas curtas.';
+/* segunda leitura: só depois dela o resumo vai para o Drive e vira flashcards e questões */
+const REVISAO='Você é o revisor de um resumo de aula de medicina. Compare o RESUMO com a TRANSCRIÇÃO e com os slides anexados, se houver. 1) Apague toda afirmação, célula de tabela, conexão clínica, resposta ou dica que não esteja na transcrição nem nos slides. 2) Recoloque o que a aula ensinou e ficou de fora. 3) Confira a grafia de cada nome de fármaco, molécula, enzima, receptor, microrganismo, doença, estrutura e sigla, usando o slide e, só para a grafia do nome, o seu conhecimento médico (esta é a única exceção à regra principal: corrija o nome, nunca acrescente informação sobre ele). Anote cada correção em "## Conferir" no formato "Nome corrigido: \"como estava\" → \"como ficou\"". Se não tiver certeza de qual é o nome, não troque: anote como dúvida. 4) Se algo dito na aula ou escrito no slide parecer contrariar o conhecimento médico estabelecido, não altere: anote em "## Conferir" começando com "Possível erro:". Devolva somente o resumo completo já revisado, sem comentar o que mudou.';
+const semAlerta=r=>r.startsWith(TITULO_PROVA)?r.slice(r.indexOf('\n\n')+2):r;
+async function revisar(id){
+  const i=D[id], antes=semAlerta(i.resumo);
+  const pedido=`${REVISAO} ${FIEL} ${FOCO}\n${FORMATO}\n\nRESUMO:\n${antes}\n\nTRANSCRIÇÃO:\n${i.transcricao}`;
+  let r;
+  try{
+    const anexos=[];for(const sid of i.slides||[])if(D[sid]&&!D[sid].del)anexos.push(await anexarSlide(sid));
+    r=await gerar([...anexos,{text:pedido}]);
+  }catch(e){
+    /* o Groq não lê slides e aceita pedidos curtos: nos outros casos a revisão espera o Gemini */
+    if(!usaGroq()||i.slides?.length||pedido.length>11000){
+      /* sem Gemini ligado não adianta ficar tentando: a decisão fica com você, na página da aula */
+      if(!usaGemini())throw Object.assign(Error('para revisar esta aula é preciso o Gemini; abra a aula para decidir'),{semGemini:true});
+      throw e;
+    }
+    msg('Gemini indisponível, revisando no Groq…');r=await textoGroq(pedido,false,3500);
+  }
+  r=r.replace(/^```\w*\n|\n```$/g,'').trim();
+  if(r.includes('[ATENÇÃO: texto incompleto]')||(antes.length>600&&r.length<antes.length*.35))throw Error('a revisão veio incompleta; vou tentar de novo');
+  parar(id);salvar({...D[id],resumo:destacar(renumerar(r),i.transcricao),resumoV:Date.now(),semRevisao:false});
+}
 async function gerarEstudo(id,substituir){
   const i=D[id], prompt=`A partir somente do resumo da aula de ${nomeMat(i.materia)} abaixo, crie exatamente 7 flashcards e 5 questões de múltipla escolha, em português. ${ESTILO} Não invente conteúdo; se não houver conteúdo suficiente, crie menos. Responda só em JSON: {"flashcards":[{"frente":"","verso":""}],"questoes":[{"enunciado":"","alternativas":["","","",""],"correta":0,"explicacao":""}]}.  "correta" é o índice (0 a 3) da alternativa certa. Não use Markdown dentro dos textos.${i.resumo.includes('⭐')?PRIORIDADE:''}\n\n${i.resumo}`;
   let texto;
@@ -597,7 +649,7 @@ async function processar(id,refazer,blob){
       etapa('Transcrevendo a aula…');usadas.clear();const t=await transcrever(D[id],blob);salvar({...D[id],transcricao:t,transcritor:[...usadas].join(' e ')})}
     if(refazer||!D[id].resumo){
     etapa('Gerando o resumo…');
-    const instrucao=`Faça um resumo de estudo, em português, da aula de ${nomeMat(D[id].materia)} abaixo. Use só o que está na transcrição. ${FOCO}\n${FORMATO}`;
+    const instrucao=`Faça um resumo de estudo, em português, da aula de ${nomeMat(D[id].materia)} abaixo. ${FIEL} ${FOCO}\n${FORMATO}`;
     let resumo;
     if(usaGemini())try{
       etapa('Procurando os slides desta aula…');await atualizarLocais();
@@ -608,13 +660,17 @@ async function processar(id,refazer,blob){
     }catch(e){msg('Sem os slides por enquanto: '+e.message)}
     if(!resumo)try{resumo=await gerar([{text:instrucao+'\n\n'+D[id].transcricao}])}
     catch(e){if(!usaGroq())throw e;salvar({...D[id],slides:[],slidesVistos:[]});msg('Gemini indisponível, resumindo no Groq…');resumo=await resumoGroq(instrucao,D[id].transcricao,id)}
-    parar(id);salvar({...D[id],resumo:destacar(renumerar(resumo),D[id].transcricao),resumoV:Date.now(),refazer:false});
+    parar(id);salvar({...D[id],resumo:destacar(renumerar(resumo),D[id].transcricao),resumoV:Date.now(),refazer:false,semRevisao:true,
+      refazerEstudo:!!(D[id].refazerEstudo||daAula('card',id).length||daAula('questao',id).length)});
     }
+    if(D[id].semRevisao){etapa('Revisando o resumo contra a aula…');await revisar(id)}
     if(!D[id].revisoes)salvar({...D[id],revisoes:agendaRev(D[id].data)});
     if(D[id].refazerEstudo||!daAula('card',id).length||!daAula('questao',id).length){etapa('Criando flashcards e questões…');await gerarEstudo(id,!!D[id].refazerEstudo);salvar({...D[id],refazerEstudo:false})}
     if(logado()){etapa('Salvando o resumo no Drive…');await sync()}
     tirarDaFila(id);msg('Resumo, flashcards e questões prontos.');
-  }catch(e){if(cancelados.has(id)){msg('Cancelado.');return}motivos[id]=e.message;throw e}
+  }catch(e){if(cancelados.has(id)){msg('Cancelado.');return}
+    if(e.semGemini){tirarDaFila(id);msg('Resumo pronto, sem revisão: '+e.message);return}
+    motivos[id]=e.message;throw e}
   finally{processando.delete(id);if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()}
 }
 
@@ -798,18 +854,19 @@ const caminho=(...p)=>`<nav><a href="#/">Início</a>${p.map(([n,h])=>` / <a href
 const botao=(a,txt,dados='',cls='')=>`<button class="${cls}" data-a="${a}" ${dados}>${txt}</button>`;
 const nomeMat=m=>D[m]?.nome??'';
 
+const estaErrado=x=>`<div class="errado">${botao('errado','⚠ Está errado',`data-id="${x.id}"`,'perigo')}</div>`;
 function flashInicio(){
   const fila=cardsHoje(),c=fila[0],feitos=feitosHoje('card');
   const topo=`<h2>Flashcards de hoje · ${fila.length}</h2>`+pizza(feitos,feitos+fila.length), gerenciar='<div class="acoes"><a class="btn" href="#/treino/card">Gerar flashcards extras</a><a class="btn" href="#/flash">Criar cards</a><a class="btn" href="#/gerenciar/card">Gerenciar flashcards</a></div>';
   if(!c)return topo+'<small>Nenhum flashcard para hoje.</small>'+gerenciar;
   return topo+`<div class="caixa flash"><small>${selo(c)}${esc(nomeMat(c.materia))}${c.aula?' · '+esc(D[c.aula].nome):''}</small>${esc(virado?c.verso:c.frente)}</div><div class="acoes">${virado?
-    botao('virar','Ver pergunta')+botao('nota','Errei',`data-id="${c.id}" data-n="0"`)+botao('nota','Difícil',`data-id="${c.id}" data-n="1"`)+botao('nota','Fácil',`data-id="${c.id}" data-n="2"`,'pri'):botao('virar','Virar','','pri')}</div>`+gerenciar;
+    botao('virar','Ver pergunta')+botao('nota','Errei',`data-id="${c.id}" data-n="0"`)+botao('nota','Difícil',`data-id="${c.id}" data-n="1"`)+botao('nota','Fácil',`data-id="${c.id}" data-n="2"`,'pri'):botao('virar','Virar','','pri')}</div>`+estaErrado(c)+gerenciar;
 }
 let atualQ=null, sessao={ids:[],tipo:'',k:0}, gerando=false;
 const MOTIVOS=['Não sabia','Confundi','Li errado'];
 function questaoHTML(q,titulo){
   const r=respostas[q.id], ja=r!==undefined;
-  return `<div class="caixa" style="margin-bottom:10px"><small>${selo(q)}${esc(nomeMat(q.materia))}${q.motivo&&q.erro?' · errou: '+esc(q.motivo):''}</small><p>${titulo}${esc(q.enunciado)}</p>${q.alternativas.map((a,n)=>`<button style="display:block;width:100%;text-align:left;margin-top:6px" class="${ja&&n===q.correta?'pri':''}" data-a="responder" data-id="${q.id}" data-n="${n}" ${ja?'disabled':''}>${'ABCDE'[n]||n+1}) ${esc(a)}${ja&&n===r&&r!==q.correta?' ✗':''}${ja&&n===q.correta?' ✓':''}</button>`).join('')}${ja?`<small style="margin-top:8px">${esc(q.explicacao)}</small>`:''}${ja&&r!==q.correta?'<div class="acoes">'+MOTIVOS.map((m,k)=>botao('motivo',m,`data-id="${q.id}" data-n="${k}"`,q.motivo===m?'pri':'')).join('')+'</div>':''}</div>`;
+  return `<div class="caixa" style="margin-bottom:10px"><small>${selo(q)}${esc(nomeMat(q.materia))}${q.motivo&&q.erro?' · errou: '+esc(q.motivo):''}</small><p>${titulo}${esc(q.enunciado)}</p>${q.alternativas.map((a,n)=>`<button style="display:block;width:100%;text-align:left;margin-top:6px" class="${ja&&n===q.correta?'pri':''}" data-a="responder" data-id="${q.id}" data-n="${n}" ${ja?'disabled':''}>${'ABCDE'[n]||n+1}) ${esc(a)}${ja&&n===r&&r!==q.correta?' ✗':''}${ja&&n===q.correta?' ✓':''}</button>`).join('')}${ja?`<small style="margin-top:8px">${esc(q.explicacao)}</small>`:''}${ja&&r!==q.correta?'<div class="acoes">'+MOTIVOS.map((m,k)=>botao('motivo',m,`data-id="${q.id}" data-n="${k}"`,q.motivo===m?'pri':'')).join('')+'</div>':''}${estaErrado(q)}</div>`;
 }
 function questoesInicio(){
   const fila=questoesHoje(), erros=errosAbertos(), total=vivos('questao').filter(q=>q.erro).length, feitas=feitosHoje('questao');
@@ -852,7 +909,7 @@ function telaTreino(tipo){
   const lista=sessao.tipo===tipo?sessao.ids.map(i=>D[i]).filter(Boolean):[];
   let corpo='';
   if(lista.length&&tipo==='card'){const c=lista[sessao.k];
-    corpo=c?`<div class="caixa flash"><small>${selo(c)}${esc(nomeMat(c.materia))} · ${sessao.k+1} de ${lista.length}</small>${esc(virado?c.verso:c.frente)}</div><div class="acoes">${botao('virar',virado?'Ver pergunta':'Virar','','pri')}${botao('seguinte','Próximo')}</div>`:'<p>Fim dos flashcards extras.</p>'}
+    corpo=c?`<div class="caixa flash"><small>${selo(c)}${esc(nomeMat(c.materia))} · ${sessao.k+1} de ${lista.length}</small>${esc(virado?c.verso:c.frente)}</div><div class="acoes">${botao('virar',virado?'Ver pergunta':'Virar','','pri')}${botao('seguinte','Próximo')}</div>${estaErrado(c)}`:'<p>Fim dos flashcards extras.</p>'}
   else if(lista.length){corpo=lista.map((q,k)=>questaoHTML(q,(k+1)+'. ')).join('');
     const f=lista.filter(q=>respostas[q.id]!==undefined);if(f.length===lista.length)corpo+=`<p>Acertos: ${f.filter(q=>respostas[q.id]===q.correta).length} de ${lista.length}</p>`}
   return caminho()+`<h1>${nome} extras</h1><small>Não mexem na sua revisão espaçada.</small>
@@ -863,7 +920,7 @@ function telaTreino(tipo){
   <div class="acoes">${gerando?'<span>Gerando…</span>':botao('gerarExtra','Gerar',`data-id="${tipo}"`,'pri')}</div>${corpo}`;
 }
 async function gerarExtra(tipo){
-  const base=vivos('item').filter(i=>i.resumo&&D[i.materia].pai===filtro.ano&&(!filtro.materia||i.materia===filtro.materia)&&(filtro.bim==='0'||i.bim===+filtro.bim));
+  const base=vivos('item').filter(i=>i.resumo&&!i.semRevisao&&D[i.materia].pai===filtro.ano&&(!filtro.materia||i.materia===filtro.materia)&&(filtro.bim==='0'||i.bim===+filtro.bim));
   if(!base.length)throw Error('não há aulas com resumo nesse filtro');
   if(!usaGemini()&&!usaGroq())throw Error('configure a chave do Gemini ou do Groq em ⚙');
   /* sorteia aulas e reparte o espaço entre elas, para misturar o conteúdo */
@@ -917,7 +974,7 @@ async function escolherSlides(id){
 async function resumoComSlides(id,ids){
   const anexos=[];for(const sid of ids)anexos.push(await anexarSlide(sid));
   const i=D[id];
-  return gerar([...anexos,{text:`Os anexos são os slides da aula de ${nomeMat(i.materia)}. Abaixo está a transcrição automática, que pode ter erros. Faça um resumo de estudo em português do que foi dado na aula, usando os slides para corrigir nomes, termos, doses e valores mal transcritos. Liste em "Conferir" também o que na fala e no slide parecer divergir, sem escolher sozinho. ${FOCO}\n${FORMATO}\n\n${i.transcricao}`}]);
+  return gerar([...anexos,{text:`Os anexos são os slides da aula de ${nomeMat(i.materia)}. Abaixo está a transcrição automática, que pode ter erros. Faça um resumo de estudo em português do que foi dado na aula, usando os slides para corrigir nomes, termos, doses e valores mal transcritos. Liste em "Conferir" também o que na fala e no slide parecer divergir, sem escolher sozinho. ${FIEL} ${FOCO}\n${FORMATO}\n\n${i.transcricao}`}]);
 }
 /* refaz resumo, flashcards e questões; o Doc anterior é preservado com "(anterior)" no nome */
 async function aplicarSlides(id,ids,vistos){
@@ -925,9 +982,11 @@ async function aplicarSlides(id,ids,vistos){
   etapa('Corrigindo a aula com os slides…');
   const resumo=await resumoComSlides(id,ids), i=D[id];
   salvar({...i,resumo:destacar(renumerar(resumo),i.transcricao),resumoV:Date.now(),slides:ids,slidesVistos:[...new Set([...(i.slidesVistos||[]),...vistos])],
-    refazerEstudo:true});
+    refazerEstudo:true,semRevisao:true});
+  naFila(id); /* se a revisão não der agora, a fila termina depois */
+  etapa('Revisando o resumo contra a aula…');await revisar(id);
   etapa('Refazendo flashcards e questões…');await gerarEstudo(id,true);
-  salvar({...D[id],refazerEstudo:false});
+  salvar({...D[id],refazerEstudo:false});tirarDaFila(id);
   if(logado()){etapa('Salvando o resumo no Drive…');await sync()}
   msg(`Aula "${D[id].nome}" corrigida com os slides.`);
 }
@@ -984,7 +1043,7 @@ const termosDe=i=>emLista(D[i.materia]?.['termos'+i.bim]);
 async function conferirSlides(){
   if(!usaGemini())return;
   await atualizarLocais();
-  for(const {id} of vivos('item').filter(i=>i.classe==='aula'&&i.transcricao&&i.resumo)){
+  for(const {id} of vivos('item').filter(i=>i.classe==='aula'&&i.transcricao&&i.resumo&&!i.semRevisao)){
     const i=D[id];
     if(processando.has(id)||(falhasSlide[id]||0)>=3||(!i.refazerEstudo&&!slidesNovos(i).length))continue;
     try{
@@ -1009,6 +1068,32 @@ function blocoPendentes(){
   <small>O que já foi feito fica salvo. Continua sozinho enquanto o site estiver aberto.</small><div class="acoes">${botao('tentar','Tentar agora')}</div></div>`;
 }
 /* cada parte da página principal num quadro próprio, com título e ícone */
+/* desempenho por matéria: as 3 últimas respostas de cada questão e flashcard (1 acerto, 0,5 difícil, 0 erro) */
+const anotar=(x,valor)=>[...(x.hist||[]),valor].slice(-3);
+const POUCAS=5, nivel=p=>p<60?['ruim','Ruim']:p<80?['medio','Mediano']:['bom','Bom'];
+function desempenho(){
+  const m={};
+  for(const tipo of ['questao','card'])for(const x of vivos(tipo)){
+    /* questões respondidas antes deste gráfico existir valem pela última resposta */
+    const h=x.hist||(tipo==='questao'&&x.feito?[x.erro?0:1]:[]);
+    if(!h.length)continue;
+    const d=m[x.materia]??={questao:[0,0],card:[0,0]};
+    d[tipo][0]+=h.reduce((a,b)=>a+b,0);d[tipo][1]+=h.length;
+  }
+  return Object.entries(m).map(([id,d])=>{const total=d.questao[1]+d.card[1];
+    return {id,d,total,p:Math.round(100*(d.questao[0]+d.card[0])/total)}})
+    .sort((a,b)=>(a.total<POUCAS)-(b.total<POUCAS)||a.p-b.p);
+}
+function graficoDesempenho(){
+  const l=desempenho(), parte=(nome,[a,n])=>n?`${nome} ${Math.round(100*a/n)}%`:'';
+  return '<h2>Desempenho por matéria</h2>'+(l.map(x=>{
+    const pouco=x.total<POUCAS, [classe,rotulo]=pouco?['pouco','Poucas respostas']:nivel(x.p);
+    return `<a class="desemp ${classe}" href="#/materia/${x.id}"><span class="topo"><b>${esc(nomeMat(x.id))} <i>${esc(D[D[x.id].pai]?.nome||'')}</i></b><em>${rotulo}${pouco?'':' · '+x.p+'%'}</em></span>
+      <span class="trilho"><span style="width:${x.p}%"></span></span>
+      <small>${[parte('Questões',x.d.questao),parte('Flashcards',x.d.card),x.total+(x.total===1?' resposta':' respostas')].filter(Boolean).join(' · ')}</small></a>`}).join('')
+    ||'<small>Responda questões e avalie flashcards para ver seu desempenho.</small>')
+    +'<small class="legenda"><span class="ruim">■</span> Ruim: menos de 60% &nbsp; <span class="medio">■</span> Mediano: 60 a 79% &nbsp; <span class="bom">■</span> Bom: 80% ou mais</small>';
+}
 const secao=(nome,html)=>`<section class="secao s-${nome}">${html}</section>`;
 function inicio(){
   /* só o que vence hoje ou ficou atrasado; no máximo a próxima revisão de cada aula */
@@ -1025,6 +1110,7 @@ function inicio(){
     +secao('revisoes',`<h2>Revisões de hoje · ${hoje.length}</h2>${pizza(revFeitas,revFeitas+hoje.length)}${hoje.map(linhaRev).join('')||'<small>Nenhuma revisão para hoje.</small>'}`)
     +secao('flash',flashInicio())
     +secao('questoes',questoesInicio())
+    +secao('desempenho',graficoDesempenho())
     +secao('meu',`<h2>Meu progresso</h2><div class="nums">
     <div class="caixa"><strong>${aulas.ok}/${aulas.total}</strong>aulas estudadas${barra(aulas.p)}</div>
     <div class="caixa"><strong>${seq}</strong>dias seguidos estudando</div></div>`);
@@ -1089,7 +1175,7 @@ function mdHtml(md){
 }
 const atalhos=id=>(daAula('card',id).length?`<a class="btn" href="#/pratica/${id}">Flashcards (${daAula('card',id).length})</a>`:'')+(daAula('questao',id).length?`<a class="btn" href="#/quiz/${id}">Questões (${daAula('questao',id).length})</a>`:'');
 function telaPratica(id){
-  return caminho([D[id].nome,'#/aula/'+id])+`<h1>Flashcards · ${esc(D[id].nome)}</h1>`+daAula('card',id).map(c=>`<details class="caixa" style="margin-bottom:8px"><summary>${esc(c.frente)}</summary><p>${esc(c.verso)}</p></details>`).join('');
+  return caminho([D[id].nome,'#/aula/'+id])+`<h1>Flashcards · ${esc(D[id].nome)}</h1>`+daAula('card',id).map(c=>`<details class="caixa" style="margin-bottom:8px"><summary>${esc(c.frente)}</summary><p>${esc(c.verso)}</p>${estaErrado(c)}</details>`).join('');
 }
 let respostas={};
 function telaQuiz(id){
@@ -1112,6 +1198,7 @@ function telaAula(id){
   ${blocoSlides(i)}
   ${campo('notas','Minhas anotações')}${campo('transcricao','Transcrição'+(i.transcritor?' · feita por '+i.transcritor:''))}
   <div class="acoes">${botao('pedido','Copiar pedido de resumo e flashcards',`data-id="${id}"`)}</div>${i.classe!=='aula'?`<label>Tipo do arquivo (só os de Slides corrigem as aulas)<br><select data-campo="cat" data-id="${id}">${[['s','Slides'],['r','Resumos'],['g','Gravações'],['outro','Outro']].map(([v,n])=>`<option value="${v}" ${cat(i)===v?'selected':''}>${n}</option>`).join('')}</select></label>`:''}
+  ${i.resumo&&i.semRevisao?`<div class="caixa"><b>Resumo ainda sem a segunda revisão</b><small>Pode ter erros. Os flashcards e as questões esperam a revisão, e ele ainda não foi para o Drive.</small>${processando.has(id)?'':`<div class="acoes">${botao('processar','Revisar agora',`data-id="${id}" data-n="0"`,'pri')}${botao('semRevisao','Usar sem revisão',`data-id="${id}"`)}</div>`}</div>`:''}
   ${i.resumo?`<h2>Resumo desta aula</h2><div class="acoes">${D[gid(i.materia,i.bim)]?.doc?`<a class="btn pri" target="_blank" rel="noopener" href="https://docs.google.com/document/d/${encodeURIComponent(D[gid(i.materia,i.bim)].doc)}/edit">Abrir o resumo do bimestre</a>`:''}${faltaNoGeral(i)?botao('atualizarResumo','Salvar no resumo do bimestre',`data-id="${i.materia}" data-n="${i.bim}"`,'pri'):''}</div><div class="caixa">${mdHtml(i.resumo)}</div>`:''}
   <details><summary>Editar o texto desta aula</summary>${campo('resumo','Resumo (usado para os flashcards extras)')}</details>`;
 }
@@ -1122,7 +1209,7 @@ function telaFlash(m){
   const lista=vivos('card').filter(x=>!x.extra&&(!m||x.materia===m));
   return caminho(...(m?[[nomeMat(m),'#/materia/'+m]]:[]))+`<h1>Flashcards</h1><small>${fila.length} para hoje · ${lista.length} no total</small>
   ${c?`<div class="caixa flash"><small>${esc(nomeMat(c.materia))}</small>${esc(c.frente)}${virado?'<hr>'+esc(c.verso):''}</div><div class="acoes">${virado?
-    botao('nota','Errei',`data-id="${c.id}" data-n="0"`)+botao('nota','Difícil',`data-id="${c.id}" data-n="1"`)+botao('nota','Fácil',`data-id="${c.id}" data-n="2"`,'pri'):botao('virar','Mostrar resposta','','pri')}</div>`:'<p>Nenhum card para revisar agora.</p>'}
+    botao('nota','Errei',`data-id="${c.id}" data-n="0"`)+botao('nota','Difícil',`data-id="${c.id}" data-n="1"`)+botao('nota','Fácil',`data-id="${c.id}" data-n="2"`,'pri'):botao('virar','Mostrar resposta','','pri')}</div>${estaErrado(c)}`:'<p>Nenhum card para revisar agora.</p>'}
   <h2>Criar cards</h2><label>Matéria<br><select id="fm">${mats.map(x=>`<option value="${x.id}" ${x.id===m?'selected':''}>${esc(x.nome)} (${esc(D[x.pai]?.nome)})</option>`).join('')}</select></label>
   <label>Um por linha: pergunta ; resposta<textarea id="fc"></textarea></label>${botao('criar','Adicionar','','pri')}
   ${lista.length?'<h2>Todos</h2>'+lista.map(x=>`<div class="linha"><span>${esc(x.frente)}<small>${esc(x.verso)}</small></span>${botao('apagar','Apagar',`data-id="${x.id}"`,'perigo')}</div>`).join(''):''}`;
@@ -1178,7 +1265,7 @@ const acoes={
   responder(id,n){
     const q=D[id], acertou=+n===q.correta;respostas[id]=+n;
     const noCaderno=!!q.erro&&(q.feito!==dia()||q.emCaderno||location.hash==='#/erros');
-    const novo={...q,erro:!acertou,emCaderno:noCaderno||(q.erro&&q.feito===dia())};
+    const novo={...q,hist:anotar(q,acertou?1:0),erro:!acertou,emCaderno:noCaderno||(q.erro&&q.feito===dia())};
     if(noCaderno||(q.erro&&q.feito===dia()))novo.revisto=dia();
     else if(!q.extra){const degrau=q.degrau||0;novo.feito=dia();novo.degrau=acertou?degrau+1:degrau;
       novo.prox=!acertou?dia(1):degrau>=DEGRAUS.length?'9999-12-31':dia(DEGRAUS[degrau])}
@@ -1195,7 +1282,7 @@ const acoes={
     corrigirComSlides(id,ids).catch(e=>msg('Falha: '+e.message));
   },
   refazerQuiz(){respostas={}},
-  nota(id,n){const c=D[id];
+  nota(id,n){const c={...D[id],hist:anotar(D[id],[0,.5,1][+n])};
     if(c.aula){const degrau=+n===0?c.degrau:c.degrau+1;
       let prox=+n===0?dia(1):c.degrau>=DEGRAUS.length?'9999-12-31':dia(DEGRAUS[c.degrau]);
       if(prox<=dia())prox=dia(1);
@@ -1206,6 +1293,13 @@ const acoes={
     for(const l of $('#fc').value.split('\n')){const [f,...v]=l.split(';');if(f.trim()&&v.join(';').trim()){salvar({id:novoId(),tipo:'card',materia,frente:f.trim(),verso:v.join(';').trim(),prox:dia(),int:0});n++}}
     msg(n?n+' card(s) criado(s).':'Use o formato: pergunta ; resposta')},
   tentar(){gravarLocal('pausas',{});retomar()},
+  semRevisao(id){
+    if(!confirm('Usar este resumo sem a revisão? Ele pode ter erros.'))return;
+    salvar({...D[id],semRevisao:false});processar(id).catch(e=>msg('Falha: '+e.message))},
+  errado(id){
+    if(!confirm('Marcar como errado e apagar este item do estudo?'))return;
+    salvar({...D[id],del:true});delete respostas[id];if(atualQ===id)atualQ=null;virado=false;
+    sessao.ids=sessao.ids.filter(x=>x!==id);msg('Item apagado. Confira o assunto no slide ou no livro.')},
   marcarTodos(tipo){for(const x of doTipo(tipo))marcados.add(x.id)},
   desmarcar(){marcados.clear()},
   apagarMarcados(tipo){
