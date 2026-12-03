@@ -447,14 +447,33 @@ const usadas=new Set();
 const TRANSCRITOR='gemini-3.5-transcribe', BLOCO=4800000; /* ~10 min de MP3 a 64 kbps */
 const geminiLivre=()=>usaGemini()&&[TRANSCRITOR,ler('modelo','')||MODELO,RESERVA].some(m=>!emPausa('g:'+m));
 const groqLivre=()=>usaGroq()&&!emPausa('groq-audio');
-async function transcreverBloco(blob,mime,i){
+const PEDACO=800000, SOBRA=24000; /* ~100 s e 3 s de MP3 a 64 kbps */
+/* junta dois pedaços tirando as palavras repetidas na emenda */
+function emendar(a,b){
+  if(!a||!b)return a||b;
+  const A=a.split(/\s+/),B=b.split(/\s+/),n=x=>simples(x).replace(/[^a-z0-9]/g,'');
+  for(let k=Math.min(20,A.length,B.length);k>1;k--)for(let ini=0;ini<4;ini++)
+    if(A.slice(-k).map(n).join(' ')===B.slice(ini,ini+k).map(n).join(' '))return [...A,...B.slice(ini+k)].join(' ');
+  return a+' '+b;
+}
+async function transcreverBloco(blob,mime,i,bloco=0){
   const vocab=[nomeMat(i.materia),...String(D[i.materia]?.termos||'').split(',')].map(x=>x.trim()).filter(Boolean);
-  if(usaGroq()&&blob.size<=25e6)try{
+  /* o Groq corta palavras acentuadas em áudios com mais de ~2 min: o MP3 vai em pedaços menores.
+     Outros formatos não podem ser divididos, então os longos vão primeiro para o Gemini. */
+  if(usaGroq()&&blob.size<=25e6&&(mime==='audio/mp3'||blob.size<=PEDACO||!geminiLivre()))try{
     const ext={'audio/mp3':'mp3','audio/m4a':'m4a','audio/webm':'webm','audio/wav':'wav','audio/ogg':'ogg'}[mime]||'mp3';
-    const j=await groq('/audio/transcriptions',()=>{const f=new FormData();f.append('file',blob,'aula.'+ext);f.append('model','whisper-large-v3');
-      f.append('language','pt');f.append('prompt',('Aula de medicina: '+vocab.join(', ')).slice(0,600));f.append('temperature','0');return {method:'POST',body:f}});
-    if(j.text?.trim()){usadas.add('Groq (Whisper)');return j.text.trim()}
-  }catch(e){if(!usaGemini())throw e;msg('Groq falhou, tentando o Gemini…')}
+    const guarda='groq-'+i.id+'-'+bloco, feitos=ler(guarda,[]), passo=mime==='audio/mp3'?PEDACO:blob.size;
+    for(let k=0,p=0;p<blob.size;k++,p+=passo){
+      if(feitos[k]!==undefined)continue;
+      parar(i.id);
+      const j=await groq('/audio/transcriptions',()=>{const f=new FormData();f.append('file',blob.slice(p,p+passo+(p+passo<blob.size?SOBRA:0),mime),'aula.'+ext);f.append('model','whisper-large-v3');
+        f.append('language','pt');f.append('prompt',('Aula de medicina: '+vocab.join(', ')).slice(0,600));f.append('temperature','0');return {method:'POST',body:f}});
+      feitos[k]=(j.text||'').trim();gravarLocal(guarda,feitos);
+    }
+    const texto=feitos.reduce(emendar,'');
+    try{localStorage.removeItem(guarda)}catch{}
+    if(texto){usadas.add('Groq (Whisper)');return texto}
+  }catch(e){if(cancelados.has(i.id)||!usaGemini())throw e;msg('Groq falhou, tentando o Gemini…')}
   if(!usaGemini())throw Error('não há IA disponível para este áudio; confira as chaves e a opção de IA em ⚙');
   if(!geminiLivre())throw limite429('Gemini no limite por enquanto');
   const ini=await gem(GEM+'/upload/v1beta/files',{method:'POST',headers:{'X-Goog-Upload-Protocol':'resumable','X-Goog-Upload-Command':'start',
@@ -481,7 +500,7 @@ async function transcrever(i,blob){
   const blocos=[];
   if(mime==='audio/mp3')for(let p=0;p<blob.size;p+=BLOCO)blocos.push(blob.slice(p,p+BLOCO,mime));else blocos.push(blob);
   const guardados=ler('parc-'+i.id,{}), textos=[];let prox=0,prontos=0;
-  const trabalhar=async()=>{while(prox<blocos.length){parar(i.id);const k=prox++;textos[k]=guardados[k]??=await transcreverBloco(blocos[k],mime,i);
+  const trabalhar=async()=>{while(prox<blocos.length){parar(i.id);const k=prox++;textos[k]=guardados[k]??=await transcreverBloco(blocos[k],mime,i,k);
     gravarLocal('parc-'+i.id,guardados);
     if(blocos.length>1)msg(`Transcrevendo: ${++prontos} de ${blocos.length} partes…`)}};
   const r=await Promise.allSettled((usaGroq()?[1]:[1,2,3]).map(trabalhar));
@@ -564,7 +583,7 @@ async function processar(id,refazer,blob){
     parar(id);salvar({...D[id],resumo:destacar(renumerar(resumo),D[id].transcricao),resumoV:Date.now(),refazer:false});
     }
     if(!D[id].revisoes)salvar({...D[id],revisoes:agendaRev(D[id].data)});
-    if(!daAula('card',id).length||!daAula('questao',id).length){etapa('Criando flashcards e questões…');await gerarEstudo(id)}
+    if(D[id].refazerEstudo||!daAula('card',id).length||!daAula('questao',id).length){etapa('Criando flashcards e questões…');await gerarEstudo(id,!!D[id].refazerEstudo);salvar({...D[id],refazerEstudo:false})}
     if(logado()){etapa('Salvando o resumo no Drive…');await sync()}
     tirarDaFila(id);msg('Resumo, flashcards e questões prontos.');
   }catch(e){if(cancelados.has(id)){msg('Cancelado.');return}motivos[id]=e.message;throw e}
@@ -991,6 +1010,7 @@ function telaAula(id){
   ${i.classe==='aula'&&!i.estudada?botao('estudei','Marcar como estudada',`data-id="${id}"`):''}
   ${i.classe==='aula'&&!processando.has(id)&&(i.drive||locais.has(id))?botao('processar',!i.resumo?'Transcrever e resumir':daAula('card',id).length&&daAula('questao',id).length?'Refazer resumo':'Gerar flashcards e questões',`data-id="${id}" data-n="${i.resumo&&daAula('card',id).length&&daAula('questao',id).length?1:0}"`):''}
   ${atalhos(id)}
+  ${i.transcricao&&!processando.has(id)&&(i.drive||locais.has(id))?botao('retranscrever','Transcrever de novo',`data-id="${id}"`):''}
   ${botao('renomear','Renomear',`data-id="${id}"`)}${botao('apagar','Apagar',`data-id="${id}"`,'perigo')}</div>${processando.has(id)?'<p>'+esc(processando.get(id))+'</p>':''}
   ${(i.revisoes||[]).length?'<small>Revisões: '+i.revisoes.map(r=>dataBR(r.data)+(r.feita?' ✓':'')).join(' · ')+'</small>':''}
   ${blocoSlides(i)}
@@ -1090,6 +1110,11 @@ const acoes={
     for(const l of $('#fc').value.split('\n')){const [f,...v]=l.split(';');if(f.trim()&&v.join(';').trim()){salvar({id:novoId(),tipo:'card',materia,frente:f.trim(),verso:v.join(';').trim(),prox:dia(),int:0});n++}}
     msg(n?n+' card(s) criado(s).':'Use o formato: pergunta ; resposta')},
   tentar(){gravarLocal('pausas',{});retomar()},
+  retranscrever(id){
+    if(!confirm('Transcrever o áudio outra vez? Resumo, flashcards e questões desta aula serão refeitos. No arquivo do bimestre a versão nova entra no final, sem apagar a antiga.'))return;
+    try{localStorage.removeItem('parc-'+id);localStorage.removeItem('resg-'+id);Object.keys(localStorage).filter(k=>k.startsWith('groq-'+id+'-')).forEach(k=>localStorage.removeItem(k))}catch{}
+    salvar({...D[id],transcricao:'',refazer:true,refazerEstudo:true});
+    processar(id).catch(e=>msg('Falha: '+e.message))},
   cancelar(id){
     if(!confirm('Tirar esta aula da fila? O áudio continua guardado e você pode pedir de novo na página da aula.'))return;
     if(processando.has(id))cancelados.add(id);
