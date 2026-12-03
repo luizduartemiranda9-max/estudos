@@ -27,6 +27,8 @@ small{display:block;color:var(--mut);font-weight:400}
 .barra i{display:block;height:100%;background:var(--ac)}
 .nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
 .nums strong{display:block;font-size:1.7rem}
+.progresso{display:flex;align-items:center;gap:14px;margin:0 0 12px}
+.pizza{width:64px;height:64px;flex:none;border-radius:50%;border:2px solid var(--ac);background:conic-gradient(var(--ac) var(--p),var(--bd) 0)}
 button,.btn,input,textarea,select{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:9px 12px}
 button,.btn{cursor:pointer;display:inline-block}
 .pri{background:#fff;border-color:#fff;color:#000}
@@ -101,7 +103,7 @@ const mistura=t=>[...t+dia()].reduce((h,c)=>Math.imul(h^c.charCodeAt(0),16777619
 const embaralhar=l=>l.sort((a,b)=>mistura(a.id)-mistura(b.id));
 const filaDoDia=(tipo,lim,filtro)=>{
   const todosT=vivos(tipo).filter(c=>!c.extra), restam=Math.max(0,lim-todosT.filter(c=>c.feito===dia()).length);
-  return embaralhar(todosT.filter(c=>filtro(c)&&(c.prox??D[c.aula]?.data??dia())<=dia()&&!(tipo==='questao'&&c.feito===dia()))).slice(0,restam);
+  return embaralhar(todosT.filter(c=>filtro(c)&&(c.prox??D[c.aula]?.data??dia())<=dia()&&!(tipo==='questao'&&c.feito===dia()))).sort((a,b)=>!!b.prova-!!a.prova).slice(0,restam);
 };
 const cardsHoje=m=>filaDoDia('card',limite('limCards',5),c=>!m||c.materia===m);
 const questoesHoje=()=>filaDoDia('questao',limite('limQuestoes',10),()=>true);
@@ -308,21 +310,33 @@ async function sync(completo){
 
 /* ---------- transcrição e resumo (API do Gemini) ---------- */
 const GEM='https://generativelanguage.googleapis.com', MODELO='gemini-3.8-flash';
-const chave=()=>ler('gemini',''), processando=new Map();
+const chave=()=>ler('gemini',''), processando=new Map(), motivos={};
+/* escolha da IA e pausa de quem bateu no limite */
+const modoIA=()=>ler('modoIA','auto')||'auto';
+const usaGemini=()=>!!chave()&&modoIA()!=='groq';
+const emPausa=q=>(ler('pausas',{})[q]||0)>Date.now();
+const pausar=(q,seg)=>gravarLocal('pausas',{...ler('pausas',{}),[q]:Date.now()+seg*1000});
+const limite429=m=>Object.assign(Error(m),{status:429});
 async function gem(url,op={}){
   const r=await fetch(url,{...op,headers:{'x-goog-api-key':chave(),...op.headers}});
-  if(!r.ok)throw Object.assign(Error((await r.json().catch(()=>null))?.error?.message||'Gemini respondeu '+r.status),{status:r.status});
+  if(!r.ok){const j=await r.json().catch(()=>null);
+    throw Object.assign(Error(j?.error?.message||'Gemini respondeu '+r.status),{status:r.status,diario:/per ?day/i.test(JSON.stringify(j))})}
   return r;
 }
 const RESERVA='gemini-3.6-flash';
 const GROQ='https://api.groq.com/openai/v1', chaveGroq=()=>ler('groq','');
+const usaGroq=()=>!!chaveGroq()&&modoIA()!=='gemini';
 async function groq(caminho,montar){
+  const q=caminho.includes('audio')?'groq-audio':'groq-texto';
+  if(emPausa(q))throw limite429('Groq no limite por enquanto');
   for(let n=0;;n++){
     const op=montar(), r=await fetch(GROQ+caminho,{...op,headers:{Authorization:'Bearer '+chaveGroq(),...op.headers}});
     if(r.ok)return r.json();
     const erro=Object.assign(Error('Groq: '+((await r.json().catch(()=>null))?.error?.message||r.status)),{status:r.status});
     const espera=Number(r.headers.get('retry-after'))||(r.status===429?60:10);
-    if(n>=5||![429,500,502,503].includes(r.status)||espera>300)throw erro;
+    /* espera longa: se o Gemini puder assumir, passa a vez; senão guarda para depois */
+    const passar=r.status===429&&(espera>300||(espera>60&&usaGemini()));
+    if(n>=5||![429,500,502,503].includes(r.status)||passar||espera>300){if(r.status===429)pausar(q,Math.max(espera,60));throw erro}
     msg(`Limite do Groq, continuando em ${Math.ceil(espera)} s…`);await new Promise(x=>setTimeout(x,espera*1000));
   }
 }
@@ -337,23 +351,28 @@ function pedacos(t,max=11000){
   const out=[];while(t.length>max){let c=Math.max(t.lastIndexOf('. ',max),t.lastIndexOf(' ',max));if(c<max/2)c=max;out.push(t.slice(0,c+1));t=t.slice(c+1)}
   out.push(t);return out;
 }
-async function resumoGroq(instrucao,transcricao){
-  const lista=pedacos(transcricao), notas=[];
+async function resumoGroq(instrucao,transcricao,id){
+  const lista=pedacos(transcricao), guarda='resg-'+id, notas=ler(guarda,[]);
   for(const [k,p] of lista.entries()){
+    if(notas[k])continue;
     if(lista.length>1)msg(`Resumindo no Groq: parte ${k+1} de ${lista.length}…`);
-    notas.push(await textoGroq(`${instrucao}${lista.length>1?` Este é o trecho ${k+1} de ${lista.length} da aula.`:''}\n\n${p}`));
+    notas[k]=await textoGroq(`${instrucao}${lista.length>1?` Este é o trecho ${k+1} de ${lista.length} da aula. Se ele não tiver conteúdo da matéria, responda apenas com um traço.`:''}\n\n${p}`);
+    gravarLocal(guarda,notas);
   }
-  return notas.join('\n\n');
+  try{localStorage.removeItem(guarda)}catch{}
+  return notas.filter(n=>!/^[\s\-–—•.]*$/.test(n)).join('\n\n');
 }
 async function pedirTexto(parts,config,unico){
   const principal=unico||ler('modelo','')||MODELO, outro=unico||RESERVA;
-  const tentativas=chaveGroq()?[[principal,0],[outro,3]]:[[principal,0],[principal,5],[principal,15],[outro,5],[outro,30]];
-  let erro;
+  if(!usaGemini())throw limite429('o Gemini está desligado em ⚙ ou sem chave');
+  const tentativas=usaGroq()?[[principal,0],[outro,3]]:[[principal,0],[principal,5],[principal,15],[outro,5],[outro,30]];
+  let erro=limite429('Gemini no limite por enquanto');
   for(const [modelo,espera] of tentativas){
+    if(emPausa('g:'+modelo))continue;
     if(espera){msg('Gemini ocupado, tentando de novo em '+espera+' s…');await new Promise(r=>setTimeout(r,espera*1000))}
     try{return await (await gem(`${GEM}/v1beta/models/${modelo}:generateContent`,{method:'POST',
       headers:{'Content-Type':'application/json'},body:JSON.stringify({contents:[{parts}],generationConfig:config})})).json()}
-    catch(e){erro=e;if(![429,500,503].includes(e.status))throw e}
+    catch(e){erro=e;if(![429,500,503].includes(e.status))throw e;if(e.status===429&&e.diario)pausar('g:'+modelo,3600)}
   }
   throw erro;
 }
@@ -371,15 +390,18 @@ async function audioDe(i){
   return (await api(`${API}/${i.drive}?alt=media`)).blob();
 }
 const TRANSCRITOR='gemini-3.5-transcribe', BLOCO=4800000; /* ~10 min de MP3 a 64 kbps */
+const geminiLivre=()=>usaGemini()&&[TRANSCRITOR,ler('modelo','')||MODELO,RESERVA].some(m=>!emPausa('g:'+m));
+const groqLivre=()=>usaGroq()&&!emPausa('groq-audio');
 async function transcreverBloco(blob,mime,i){
   const vocab=[nomeMat(i.materia),...String(D[i.materia]?.termos||'').split(',')].map(x=>x.trim()).filter(Boolean);
-  if(chaveGroq()&&blob.size<=25e6)try{
+  if(usaGroq()&&blob.size<=25e6)try{
     const ext={'audio/mp3':'mp3','audio/m4a':'m4a','audio/webm':'webm','audio/wav':'wav','audio/ogg':'ogg'}[mime]||'mp3';
     const j=await groq('/audio/transcriptions',()=>{const f=new FormData();f.append('file',blob,'aula.'+ext);f.append('model','whisper-large-v3');
       f.append('language','pt');f.append('prompt',('Aula de medicina: '+vocab.join(', ')).slice(0,600));f.append('temperature','0');return {method:'POST',body:f}});
     if(j.text?.trim())return j.text.trim();
-  }catch(e){if(!chave())throw e;msg('Groq falhou, tentando o Gemini…')}
-  if(!chave())throw Error('configure a chave do Gemini ou do Groq em ⚙');
+  }catch(e){if(!usaGemini())throw e;msg('Groq falhou, tentando o Gemini…')}
+  if(!usaGemini())throw Error('não há IA disponível para este áudio; confira as chaves e a opção de IA em ⚙');
+  if(!geminiLivre())throw limite429('Gemini no limite por enquanto');
   const ini=await gem(GEM+'/upload/v1beta/files',{method:'POST',headers:{'X-Goog-Upload-Protocol':'resumable','X-Goog-Upload-Command':'start',
     'X-Goog-Upload-Header-Content-Length':String(blob.size),'X-Goog-Upload-Header-Content-Type':mime,'Content-Type':'application/json'},
     body:JSON.stringify({file:{display_name:i.id}})});
@@ -392,11 +414,12 @@ async function transcreverBloco(blob,mime,i){
     try{return await gerar([audio],{audioTranscriptionConfig:{languageCodes:['pt-BR'],customVocabulary:termos,mode:'SMART'}},TRANSCRITOR)}
     catch(e){
       if(![400,403,404,429,500,503].includes(e.status))throw e;
-      return await gerar([audio,{text:`Transcreva este trecho de aula de ${nomeMat(i.materia)} em português do Brasil, na íntegra. Termos esperados: ${termos.join(', ')}. Não resuma nem acrescente conteúdo. Marque [inaudível] onde não entender.`}]);
+      return await gerar([audio,{text:`Transcreva este trecho de aula de ${nomeMat(i.materia)} em português do Brasil, na íntegra. Termos esperados: ${termos.join(', ')}. Priorize a voz principal, do professor, e deixe de fora conversas paralelas ao fundo. Não resuma nem acrescente conteúdo. Marque [inaudível] onde não entender.`}]);
     }
   }finally{gem(`${GEM}/v1beta/${f.name}`,{method:'DELETE'}).catch(()=>{})}
 }
 async function transcrever(i,blob){
+  if(!groqLivre()&&!geminiLivre()&&(usaGroq()||usaGemini()))throw limite429('limite atingido nas IAs disponíveis');
   blob??=await audioDe(i);
   const mime=i.mime==='audio/mp4'?'audio/m4a':i.mime==='audio/mpeg'?'audio/mp3':i.mime;
   const blocos=[];
@@ -405,57 +428,71 @@ async function transcrever(i,blob){
   const trabalhar=async()=>{while(prox<blocos.length){const k=prox++;textos[k]=guardados[k]??=await transcreverBloco(blocos[k],mime,i);
     gravarLocal('parc-'+i.id,guardados);
     if(blocos.length>1)msg(`Transcrevendo: ${++prontos} de ${blocos.length} partes…`)}};
-  const r=await Promise.allSettled((chaveGroq()?[1]:[1,2,3]).map(trabalhar));
+  const r=await Promise.allSettled((usaGroq()?[1]:[1,2,3]).map(trabalhar));
   const falha=r.find(x=>x.status==='rejected');if(falha)throw falha.reason;
   try{localStorage.removeItem('parc-'+i.id)}catch{}
   return textos.join('\n\n');
 }
+/* o que entra no resumo: edite aqui para mudar o filtro */
+const FOCO='A gravação é de uma sala de aula e a transcrição pode misturar a aula com conversas paralelas. Considere apenas o conteúdo da matéria: a explicação do professor, os exemplos e casos clínicos, as dicas sobre prova e as perguntas de alunos sobre o tema junto com a resposta. Ignore conversas paralelas, assuntos pessoais, chamada, avisos sem relação com o estudo, brincadeiras e ruídos. Se houver aviso de prova, trabalho ou prazo, coloque em "Avisos". Se um trecho for da matéria mas você tiver dúvida de quem falou ou se está certo, não descarte: coloque em "Conferir". Quando o professor disser claramente que um conteúdo ou uma questão vai cair na prova (por exemplo "isso cai na prova", "vou cobrar isso"), comece a linha com "⭐ CAI NA PROVA:" e registre o que ele disse. Marque somente o que ele sinalizar; não deduza.';
+/* junta no topo do resumo tudo o que foi marcado para a prova */
+const TITULO_PROVA='⭐ O QUE O PROFESSOR DISSE QUE CAI NA PROVA';
+const destacar=r=>{
+  if(r.startsWith(TITULO_PROVA))return r;
+  const l=[...new Set(r.split('\n').filter(x=>x.includes('⭐')).map(x=>'• '+x.slice(x.indexOf('⭐')).replace(/^⭐\s*(CAI NA PROVA)?\s*:?\s*/i,'')).filter(x=>x.length>4))];
+  return l.length?`${TITULO_PROVA}\n${l.join('\n')}\n\n${r}`:r;
+};
+const PRIORIDADE=' Os trechos marcados com ⭐ são o que o professor disse que cai na prova: crie primeiro os itens sobre eles e acrescente "prova":true apenas nesses itens.';
+const selo=x=>x.prova?'⭐ Cai na prova · ':'';
 /* padrão das questões: edite aqui para mudar o estilo */
 const ESTILO='Padrão de prova de residência médica no Brasil: a maioria das questões deve começar com um caso clínico curto e realista (idade, sexo, queixa, história, exame físico ou laboratório pertinentes) e exigir raciocínio (diagnóstico provável, mecanismo, conduta ou interpretação), não decoreba. Use 4 alternativas plausíveis e só uma correta. Na explicação, diga por que a correta está certa e por que cada uma das outras está errada. O cenário do caso pode ser criado por você, mas o conhecimento cobrado tem de estar no material; se o material for de ciência básica, aplique o mecanismo a uma situação clínica sem exigir conduta que ele não ensine. Não invente doses nem dados que não estejam no material. Nos flashcards, prefira perguntas de aplicação (mini caso ou "por que"), com respostas curtas.';
 async function gerarEstudo(id,substituir){
-  const i=D[id], prompt=`A partir somente do resumo da aula de ${nomeMat(i.materia)} abaixo, crie exatamente 7 flashcards e 5 questões de múltipla escolha, em português. ${ESTILO} Não invente conteúdo; se não houver conteúdo suficiente, crie menos. Responda só em JSON: {"flashcards":[{"frente":"","verso":""}],"questoes":[{"enunciado":"","alternativas":["","","",""],"correta":0,"explicacao":""}]}. "correta" é o índice (0 a 3) da alternativa certa.\n\n${i.resumo}`;
+  const i=D[id], prompt=`A partir somente do resumo da aula de ${nomeMat(i.materia)} abaixo, crie exatamente 7 flashcards e 5 questões de múltipla escolha, em português. ${ESTILO} Não invente conteúdo; se não houver conteúdo suficiente, crie menos. Responda só em JSON: {"flashcards":[{"frente":"","verso":""}],"questoes":[{"enunciado":"","alternativas":["","","",""],"correta":0,"explicacao":""}]}. "correta" é o índice (0 a 3) da alternativa certa.${i.resumo.includes('⭐')?PRIORIDADE:''}\n\n${i.resumo}`;
   let texto;
-  try{if(!chave())throw Error('sem chave do Gemini');texto=await gerar([{text:prompt}],{responseMimeType:'application/json'})}
-  catch(e){if(!chaveGroq())throw e;msg('Gemini indisponível, criando no Groq…');texto=await textoGroq(prompt.slice(0,9000),true,4200)}
+  try{texto=await gerar([{text:prompt}],{responseMimeType:'application/json'})}
+  catch(e){if(!usaGroq())throw e;msg('Gemini indisponível, criando no Groq…');texto=await textoGroq(prompt.slice(0,9000),true,4200)}
   let j;try{j=JSON.parse(texto)}catch{throw Error('a IA devolveu flashcards em formato inválido; tente de novo')}
-  const base={materia:i.materia,aula:id};
+  const base={materia:i.materia,aula:id}, marca=x=>i.resumo.includes('⭐')&&x.prova===true?{prova:true}:{};
   const antigos=substituir?[...daAula('card',id),...daAula('questao',id)]:[];
   if(substituir){if(!j.flashcards?.length||!j.questoes?.length)throw Error('a IA devolveu material incompleto');for(const r of antigos)salvar({...r,del:true})}
   if(!daAula('card',id).length)(j.flashcards||[]).filter(c=>c.frente&&c.verso).slice(0,7).forEach((c,n)=>
-    salvar({id:`c-${id}-${n}`,tipo:'card',...base,n,frente:String(c.frente),verso:String(c.verso),degrau:0,prox:dia()}));
+    salvar({id:`c-${id}-${n}`,tipo:'card',...base,n,frente:String(c.frente),verso:String(c.verso),degrau:0,prox:dia(),...marca(c)}));
   if(!daAula('questao',id).length)(j.questoes||[]).filter(q=>q.enunciado&&Array.isArray(q.alternativas)&&q.alternativas[q.correta]!==undefined).forEach((q,n)=>
-    salvar({id:`q-${id}-${n}`,tipo:'questao',...base,n,enunciado:String(q.enunciado),alternativas:q.alternativas.map(String),correta:+q.correta,explicacao:String(q.explicacao||'')}));
+    salvar({id:`q-${id}-${n}`,tipo:'questao',...base,n,enunciado:String(q.enunciado),alternativas:q.alternativas.map(String),correta:+q.correta,explicacao:String(q.explicacao||''),...marca(q)}));
   /* quem já tinha agenda de revisão continua com ela */
   for(const r of antigos){const novo=D[r.id];if(novo&&!novo.del)salvar({...novo,
     ...Object.fromEntries(['prox','degrau','feito'].filter(k=>r[k]!==undefined).map(k=>[k,r[k]]))})}
 }
 async function processar(id,refazer,blob){
   if(processando.has(id))return;
-  if(!chave()&&!chaveGroq())throw Error('configure a chave do Gemini ou do Groq em ⚙');
-  naFila(id);
+  if(!usaGemini()&&!usaGroq())throw Error('configure a chave do Gemini ou do Groq em ⚙');
+  naFila(id);delete motivos[id];
+  if(refazer)salvar({...D[id],refazer:true});
+  refazer=refazer||D[id].refazer;
   const etapa=t=>{processando.set(id,t);msg(t);if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()};
   try{
     if(!D[id].transcricao){etapa('Transcrevendo a aula…');const t=await transcrever(D[id],blob);salvar({...D[id],transcricao:t})}
     if(refazer||!D[id].resumo){
     etapa('Gerando o resumo…');
-    const instrucao=`Faça um resumo de estudo, em português, da aula de ${nomeMat(D[id].materia)} abaixo. Use só o que está na transcrição. Escreva em texto simples, sem Markdown, com títulos curtos e tópicos iniciados por "•". No fim, liste em "Conferir" os trechos duvidosos ou que pareçam errados.`;
+    const instrucao=`Faça um resumo de estudo, em português, da aula de ${nomeMat(D[id].materia)} abaixo. Use só o que está na transcrição. ${FOCO} Escreva em texto simples, sem Markdown, com títulos curtos e tópicos iniciados por "•". No fim, liste em "Conferir" os trechos duvidosos ou que pareçam errados.`;
     let resumo;
-    if(chave())try{
+    if(usaGemini())try{
       etapa('Procurando os slides desta aula…');await atualizarLocais();
       if(refazer)salvar({...D[id],slidesVistos:[]});
       const r=await escolherSlides(id), usar=[...new Set([...(refazer?D[id].slides||[]:[]),...r.usar])];
       if(usar.length){etapa('Gerando o resumo com os slides…');resumo=await resumoComSlides(id,usar)}
       salvar({...D[id],slides:usar,slidesVistos:[...new Set([...(D[id].slidesVistos||[]),...r.vistos,...usar])]});
     }catch(e){msg('Sem os slides por enquanto: '+e.message)}
-    if(!resumo)try{if(!chave())throw Error('sem chave do Gemini');resumo=await gerar([{text:instrucao+'\n\n'+D[id].transcricao}])}
-    catch(e){if(!chaveGroq())throw e;salvar({...D[id],slides:[],slidesVistos:[]});msg('Gemini indisponível, resumindo no Groq…');resumo=await resumoGroq(instrucao,D[id].transcricao)}
-    salvar({...D[id],resumo,docSujo:true});
+    if(!resumo)try{resumo=await gerar([{text:instrucao+'\n\n'+D[id].transcricao}])}
+    catch(e){if(!usaGroq())throw e;salvar({...D[id],slides:[],slidesVistos:[]});msg('Gemini indisponível, resumindo no Groq…');resumo=await resumoGroq(instrucao,D[id].transcricao,id)}
+    salvar({...D[id],resumo:destacar(resumo),docSujo:true,refazer:false});
     }
     if(!D[id].revisoes)salvar({...D[id],revisoes:agendaRev(D[id].data)});
     if(!daAula('card',id).length||!daAula('questao',id).length){etapa('Criando flashcards e questões…');await gerarEstudo(id)}
     if(logado()){etapa('Salvando o resumo no Drive…');await sync()}
     tirarDaFila(id);msg('Resumo, flashcards e questões prontos.');
-  }finally{processando.delete(id);if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()}
+  }catch(e){motivos[id]=e.message;throw e}
+  finally{processando.delete(id);if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()}
 }
 
 /* ---------- agenda do dia (somente leitura; não vai para o Drive) ---------- */
@@ -507,7 +544,7 @@ async function paginas(url){
 }
 function marcarRevisao(id,n){
   const i=D[id];if(!i.revisoes?.[n]||i.revisoes[n].feita)return;
-  const revisoes=i.revisoes.map((r,k)=>k===n?{...r,feita:true}:k===n+1?{...r,data:dia(DEGRAUS[k]??r.data)}:r);
+  const revisoes=i.revisoes.map((r,k)=>k===n?{...r,feita:true,feitaEm:dia()}:k===n+1?{...r,data:dia(DEGRAUS[k]??r.data)}:r);
   salvar({...i,revisoes,estudada:true});registrar();
 }
 async function tarefas(){
@@ -551,8 +588,8 @@ async function retomar(){
     for(const id of fila()){
       const i=D[id];
       if(!i||i.del){tirarDaFila(id);continue}
-      if((!chave()&&!chaveGroq())||processando.has(id)||!(locais.has(id)||(i.drive&&logado())))continue;
-      await processar(id);
+      if((!usaGemini()&&!usaGroq())||processando.has(id)||!(locais.has(id)||i.transcricao||(i.drive&&logado())))continue;
+      try{await processar(id)}catch(e){msg('Ficou pendente, vou tentar de novo: '+e.message)}
     }
     await conferirSlides();
   }catch(e){msg('Ficou pendente, vou tentar de novo: '+e.message)}
@@ -573,7 +610,7 @@ setInterval(retomar,180000);
 /* ---------- gravação ---------- */
 let rec=null,relogio,trava,iniciando=false;
 const travarTela=async()=>{try{trava=await navigator.wakeLock.request('screen')}catch{}};
-document.addEventListener('visibilitychange',()=>{if(rec&&document.visibilityState==='visible')travarTela()});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')return;if(rec)travarTela();else retomar()});
 addEventListener('beforeunload',e=>{if(rec||processando.size)e.preventDefault()});
 async function gravar(materia,bim){
   if(rec||iniciando)return;
@@ -611,7 +648,7 @@ async function gravar(materia,bim){
       await fila;rec=null;await atualizarLocais();render();
       if(!navigator.onLine){msg('Sem internet: aula guardada neste aparelho. O envio será feito quando a conexão voltar.');return}
       msg('Enviando a aula ao Drive…');
-      if(chave()||chaveGroq()){const ps=await partes(i.id);
+      if(usaGemini()||usaGroq()){const ps=await partes(i.id);
         if(ps.length)processar(i.id,false,new Blob(ps.map(p=>p.blob),{type:i.mime})).catch(e=>msg('Transcrição não concluída: '+e.message))}
       try{await (r.login||Promise.resolve());await enviar(D[i.id]);await sync();msg('Aula salva no Drive.')}
       catch(e){msg('Aula guardada neste aparelho. Envio falhou: '+e.message)}
@@ -626,6 +663,10 @@ async function gravar(materia,bim){
 
 /* ---------- telas ---------- */
 const pct=itens=>{const a=itens.filter(i=>i.classe==='aula');return {total:a.length,ok:a.filter(i=>i.estudada).length,p:a.length?Math.round(100*a.filter(i=>i.estudada).length/a.length):0}};
+/* rodinha do dia: preenche conforme o que já foi feito hoje */
+const pizza=(feitos,total)=>{if(!total)return '';const p=Math.round(100*feitos/total);
+  return `<div class="progresso"><span class="pizza" role="img" aria-label="${p}% concluído" style="--p:${p}%"></span><span>${feitos} de ${total}<small>${p}% concluído${p===100?' ✓':''}</small></span></div>`};
+const feitosHoje=tipo=>vivos(tipo).filter(c=>!c.extra&&c.feito===dia()).length;
 const barra=p=>`<div class="barra"><i style="width:${p}%"></i></div>`;
 const card=(href,icone,nome,sub,extra='')=>`<a class="pasta" href="${href}"><b>${icone}</b>${esc(nome)}<small>${esc(sub)}</small>${extra}</a>`;
 const caminho=(...p)=>`<nav><a href="#/">Início</a>${p.map(([n,h])=>` / <a href="${h}">${esc(n)}</a>`).join('')}</nav>`;
@@ -633,23 +674,23 @@ const botao=(a,txt,dados='',cls='')=>`<button class="${cls}" data-a="${a}" ${dad
 const nomeMat=m=>D[m]?.nome??'';
 
 function flashInicio(){
-  const fila=cardsHoje(),c=fila[0];
-  const topo=`<h2>Flashcards de hoje · ${fila.length}</h2>`, gerenciar='<div class="acoes"><a class="btn" href="#/treino/card">Gerar flashcards extras</a><a class="btn" href="#/flash">Criar e gerenciar cards</a></div>';
+  const fila=cardsHoje(),c=fila[0],feitos=feitosHoje('card');
+  const topo=`<h2>Flashcards de hoje · ${fila.length}</h2>`+pizza(feitos,feitos+fila.length), gerenciar='<div class="acoes"><a class="btn" href="#/treino/card">Gerar flashcards extras</a><a class="btn" href="#/flash">Criar e gerenciar cards</a></div>';
   if(!c)return topo+'<small>Nenhum flashcard para hoje.</small>'+gerenciar;
-  return topo+`<div class="caixa flash"><small>${esc(nomeMat(c.materia))}${c.aula?' · '+esc(D[c.aula].nome):''}</small>${esc(virado?c.verso:c.frente)}</div><div class="acoes">${virado?
+  return topo+`<div class="caixa flash"><small>${selo(c)}${esc(nomeMat(c.materia))}${c.aula?' · '+esc(D[c.aula].nome):''}</small>${esc(virado?c.verso:c.frente)}</div><div class="acoes">${virado?
     botao('virar','Ver pergunta')+botao('nota','Errei',`data-id="${c.id}" data-n="0"`)+botao('nota','Difícil',`data-id="${c.id}" data-n="1"`)+botao('nota','Fácil',`data-id="${c.id}" data-n="2"`,'pri'):botao('virar','Virar','','pri')}</div>`+gerenciar;
 }
 let atualQ=null, sessao={ids:[],tipo:'',k:0}, gerando=false;
 const MOTIVOS=['Não sabia','Confundi','Li errado'];
 function questaoHTML(q,titulo){
   const r=respostas[q.id], ja=r!==undefined;
-  return `<div class="caixa" style="margin-bottom:10px"><small>${esc(nomeMat(q.materia))}${q.motivo&&q.erro?' · errou: '+esc(q.motivo):''}</small><p>${titulo}${esc(q.enunciado)}</p>${q.alternativas.map((a,n)=>`<button style="display:block;width:100%;text-align:left;margin-top:6px" class="${ja&&n===q.correta?'pri':''}" data-a="responder" data-id="${q.id}" data-n="${n}" ${ja?'disabled':''}>${'ABCDE'[n]||n+1}) ${esc(a)}${ja&&n===r&&r!==q.correta?' ✗':''}${ja&&n===q.correta?' ✓':''}</button>`).join('')}${ja?`<small style="margin-top:8px">${esc(q.explicacao)}</small>`:''}${ja&&r!==q.correta?'<div class="acoes">'+MOTIVOS.map((m,k)=>botao('motivo',m,`data-id="${q.id}" data-n="${k}"`,q.motivo===m?'pri':'')).join('')+'</div>':''}</div>`;
+  return `<div class="caixa" style="margin-bottom:10px"><small>${selo(q)}${esc(nomeMat(q.materia))}${q.motivo&&q.erro?' · errou: '+esc(q.motivo):''}</small><p>${titulo}${esc(q.enunciado)}</p>${q.alternativas.map((a,n)=>`<button style="display:block;width:100%;text-align:left;margin-top:6px" class="${ja&&n===q.correta?'pri':''}" data-a="responder" data-id="${q.id}" data-n="${n}" ${ja?'disabled':''}>${'ABCDE'[n]||n+1}) ${esc(a)}${ja&&n===r&&r!==q.correta?' ✗':''}${ja&&n===q.correta?' ✓':''}</button>`).join('')}${ja?`<small style="margin-top:8px">${esc(q.explicacao)}</small>`:''}${ja&&r!==q.correta?'<div class="acoes">'+MOTIVOS.map((m,k)=>botao('motivo',m,`data-id="${q.id}" data-n="${k}"`,q.motivo===m?'pri':'')).join('')+'</div>':''}</div>`;
 }
 function questoesInicio(){
-  const fila=questoesHoje(), erros=errosAbertos(), total=vivos('questao').filter(q=>q.erro).length;
+  const fila=questoesHoje(), erros=errosAbertos(), total=vivos('questao').filter(q=>q.erro).length, feitas=feitosHoje('questao');
   let q=atualQ&&D[atualQ]&&!D[atualQ].del&&respostas[atualQ]!==undefined?D[atualQ]:null, emErro=false;
   if(!q){q=fila[0];if(!q){q=erros[0];emErro=!!q}atualQ=q?.id??null}else emErro=!!q.emCaderno;
-  return `<h2>${emErro?'Caderno de erros · '+total:'Questões de hoje · '+fila.length}</h2>`+
+  return `<h2>${emErro?'Caderno de erros · '+total:'Questões de hoje · '+fila.length}</h2>`+pizza(feitas,feitas+fila.length)+
     (q?questaoHTML(q,'')+(respostas[q.id]!==undefined?`<div class="acoes">${botao('proxima','Próxima','','pri')}</div>`:''):'<small>Nenhuma questão pendente hoje.</small>')+
     `<div class="acoes"><a class="btn" href="#/treino/questao">Gerar questões extras</a><a class="btn" href="#/erros">Caderno de erros (${total})</a></div>`;
 }
@@ -665,7 +706,7 @@ function telaTreino(tipo){
   const lista=sessao.tipo===tipo?sessao.ids.map(i=>D[i]).filter(Boolean):[];
   let corpo='';
   if(lista.length&&tipo==='card'){const c=lista[sessao.k];
-    corpo=c?`<div class="caixa flash"><small>${esc(nomeMat(c.materia))} · ${sessao.k+1} de ${lista.length}</small>${esc(virado?c.verso:c.frente)}</div><div class="acoes">${botao('virar',virado?'Ver pergunta':'Virar','','pri')}${botao('seguinte','Próximo')}</div>`:'<p>Fim dos flashcards extras.</p>'}
+    corpo=c?`<div class="caixa flash"><small>${selo(c)}${esc(nomeMat(c.materia))} · ${sessao.k+1} de ${lista.length}</small>${esc(virado?c.verso:c.frente)}</div><div class="acoes">${botao('virar',virado?'Ver pergunta':'Virar','','pri')}${botao('seguinte','Próximo')}</div>`:'<p>Fim dos flashcards extras.</p>'}
   else if(lista.length){corpo=lista.map((q,k)=>questaoHTML(q,(k+1)+'. ')).join('');
     const f=lista.filter(q=>respostas[q.id]!==undefined);if(f.length===lista.length)corpo+=`<p>Acertos: ${f.filter(q=>respostas[q.id]===q.correta).length} de ${lista.length}</p>`}
   return caminho()+`<h1>${nome} extras</h1><small>Não mexem na sua revisão espaçada.</small>
@@ -678,19 +719,19 @@ function telaTreino(tipo){
 async function gerarExtra(tipo){
   const base=vivos('item').filter(i=>i.resumo&&D[i.materia].pai===filtro.ano&&(!filtro.materia||i.materia===filtro.materia)&&(filtro.bim==='0'||i.bim===+filtro.bim));
   if(!base.length)throw Error('não há aulas com resumo nesse filtro');
-  if(!chave()&&!chaveGroq())throw Error('configure a chave do Gemini ou do Groq em ⚙');
+  if(!usaGemini()&&!usaGroq())throw Error('configure a chave do Gemini ou do Groq em ⚙');
   /* sorteia aulas e reparte o espaço entre elas, para misturar o conteúdo */
   const escolhidas=[...base].sort(()=>Math.random()-.5).slice(0,8);
   const montar=max=>escolhidas.map((i,k)=>`[AULA ${k} - ${nomeMat(i.materia)}]\n${i.resumo.slice(0,Math.floor(max/escolhidas.length))}`).join('\n\n');
   const qtd=+filtro.qtd;
-  const pedido=max=>`Usando somente os resumos abaixo, crie ${qtd} ${tipo==='card'?'flashcards':'questões de múltipla escolha'} variados, em português, misturando as aulas. ${ESTILO} Responda só em JSON: {"itens":[${tipo==='card'?'{"aula":0,"frente":"","verso":""}':'{"aula":0,"enunciado":"","alternativas":["","","",""],"correta":0,"explicacao":""}'}]}. "aula" é o número da aula usada.\n\n${montar(max)}`;
+  const pedido=max=>`Usando somente os resumos abaixo, crie ${qtd} ${tipo==='card'?'flashcards':'questões de múltipla escolha'} variados, em português, misturando as aulas. ${ESTILO} Responda só em JSON: {"itens":[${tipo==='card'?'{"aula":0,"frente":"","verso":""}':'{"aula":0,"enunciado":"","alternativas":["","","",""],"correta":0,"explicacao":""}'}]}. "aula" é o número da aula usada.${escolhidas.some(i=>i.resumo.includes('⭐'))?PRIORIDADE:''}\n\n${montar(max)}`;
   let texto;
-  try{if(!chave())throw Error('sem chave do Gemini');texto=await gerar([{text:pedido(40000)}],{responseMimeType:'application/json'})}
-  catch(e){if(!chaveGroq())throw e;texto=await textoGroq(pedido(7000),true,4500)}
+  try{texto=await gerar([{text:pedido(40000)}],{responseMimeType:'application/json'})}
+  catch(e){if(!usaGroq())throw e;texto=await textoGroq(pedido(7000),true,4500)}
   let j;try{j=JSON.parse(texto)}catch{throw Error('a IA respondeu em formato inválido; tente de novo')}
   const ids=[];
   for(const x of (j.itens||[]).slice(0,qtd)){
-    const origem=escolhidas[x.aula]||escolhidas[0], comum={id:'x'+novoId(),tipo,materia:origem.materia,extra:true};
+    const origem=escolhidas[x.aula]||escolhidas[0], comum={id:'x'+novoId(),tipo,materia:origem.materia,extra:true,...(x.prova===true&&origem.resumo.includes('⭐')&&{prova:true})};
     if(tipo==='card'){if(!x.frente||!x.verso)continue;salvar({...comum,frente:String(x.frente),verso:String(x.verso)})}
     else{if(!x.enunciado||x.alternativas?.[x.correta]===undefined)continue;salvar({...comum,enunciado:String(x.enunciado),alternativas:x.alternativas.map(String),correta:+x.correta,explicacao:String(x.explicacao||'')})}
     ids.push(comum.id);
@@ -730,14 +771,14 @@ async function escolherSlides(id){
 async function resumoComSlides(id,ids){
   const anexos=[];for(const sid of ids)anexos.push(await anexarSlide(sid));
   const i=D[id];
-  return gerar([...anexos,{text:`Os anexos são os slides da aula de ${nomeMat(i.materia)}. Abaixo está a transcrição automática, que pode ter erros. Faça um resumo de estudo em português do que foi dado na aula, usando os slides para corrigir nomes, termos, doses e valores mal transcritos. Texto simples, sem Markdown, com títulos curtos e tópicos iniciados por "•". No fim, liste em "Conferir" tudo em que a fala e o slide parecem divergir ou que continue duvidoso, sem escolher sozinho.\n\n${i.transcricao}`}]);
+  return gerar([...anexos,{text:`Os anexos são os slides da aula de ${nomeMat(i.materia)}. Abaixo está a transcrição automática, que pode ter erros. Faça um resumo de estudo em português do que foi dado na aula, usando os slides para corrigir nomes, termos, doses e valores mal transcritos. ${FOCO} Texto simples, sem Markdown, com títulos curtos e tópicos iniciados por "•". No fim, liste em "Conferir" tudo em que a fala e o slide parecem divergir ou que continue duvidoso, sem escolher sozinho.\n\n${i.transcricao}`}]);
 }
 /* refaz resumo, flashcards e questões; o Doc anterior é preservado com "(anterior)" no nome */
 async function aplicarSlides(id,ids,vistos){
   const etapa=t=>{processando.set(id,t);msg(t);if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()};
   etapa('Corrigindo a aula com os slides…');
   const resumo=await resumoComSlides(id,ids), i=D[id];
-  salvar({...i,resumo,docSujo:true,slides:ids,slidesVistos:[...new Set([...(i.slidesVistos||[]),...vistos])],
+  salvar({...i,resumo:destacar(resumo),docSujo:true,slides:ids,slidesVistos:[...new Set([...(i.slidesVistos||[]),...vistos])],
     ...(i.doc&&{doc:null,arquivarDoc:i.doc}),refazerEstudo:true});
   etapa('Refazendo flashcards e questões…');await gerarEstudo(id,true);
   salvar({...D[id],refazerEstudo:false});
@@ -745,14 +786,14 @@ async function aplicarSlides(id,ids,vistos){
   msg(`Aula "${D[id].nome}" corrigida com os slides.`);
 }
 async function corrigirComSlides(id,ids){
-  if(!chave())throw Error('a correção com slides precisa da chave do Gemini');
+  if(!usaGemini())throw Error('a correção com slides precisa do Gemini (chave e opção de IA em ⚙)');
   if(processando.has(id))return;
   try{await aplicarSlides(id,ids,slidesDe(D[id]).map(x=>x.id))}
   finally{processando.delete(id);render()}
 }
 /* automático: aulas já resumidas cujo slide chegou depois */
 async function conferirSlides(){
-  if(!chave())return;
+  if(!usaGemini())return;
   await atualizarLocais();
   for(const {id} of vivos('item').filter(i=>i.classe==='aula'&&i.transcricao&&i.resumo)){
     const i=D[id];
@@ -763,7 +804,7 @@ async function conferirSlides(){
       const r=await escolherSlides(id);
       if(r.usar.length)await aplicarSlides(id,[...new Set([...(D[id].slides||[]),...r.usar])],r.vistos);
       else if(r.vistos.length)salvar({...D[id],slidesVistos:[...(D[id].slidesVistos||[]),...r.vistos]});
-    }catch(e){falhasSlide[id]=(falhasSlide[id]||0)+1;msg('Não consegui conferir os slides agora: '+e.message)}
+    }catch(e){if(e.status!==429)falhasSlide[id]=(falhasSlide[id]||0)+1;msg('Não consegui conferir os slides agora: '+e.message)}
     finally{processando.delete(id);if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()}
   }
 }
@@ -772,24 +813,28 @@ function blocoSlides(i){
   const l=slidesDe(i);
   return `<h2>Slides desta aula</h2>`+(l.length?l.map(x=>`<div><input type="checkbox" style="width:auto" data-slide="${x.id}" ${(i.slides?i.slides.includes(x.id):x.data===i.data)?'checked':''}> ${esc(x.nome)}</div>`).join('')+`<div class="acoes">${botao('corrigir','Refazer com os slides marcados',`data-id="${i.id}"`)}</div>`:'<small>Envie o PDF do slide para a pasta deste bimestre; a correção é feita sozinha.</small>')+(i.slides?.length?`<small>Resumo corrigido com: ${esc(i.slides.map(x=>D[x]?.nome).filter(Boolean).join(', '))}</small>`:'');
 }
+function blocoPendentes(){
+  const l=fila().map(id=>D[id]).filter(i=>i&&!i.del);
+  if(!l.length)return '';
+  return `<div class="caixa"><b>Na fila da IA: ${l.length}</b>${l.map(i=>`<small>${esc(i.nome)} · ${esc(processando.get(i.id)||(/quota|limite|limit|demand/i.test(motivos[i.id]||'')?'limite ou sobrecarga; esperando voltar':motivos[i.id])||'esperando a vez')}</small>`).join('')}
+  <small>O que já foi feito fica salvo. Continua sozinho enquanto o site estiver aberto.</small><div class="acoes">${botao('tentar','Tentar agora')}</div></div>`;
+}
 function inicio(){
   /* só o que vence hoje ou ficou atrasado; no máximo a próxima revisão de cada aula */
   const hoje=vivos('item').flatMap(i=>{const n=(i.revisoes||[]).findIndex(r=>!r.feita);return n>=0&&i.revisoes[n].data<=dia()?[{i,n,r:i.revisoes[n]}]:[]})
     .sort((a,b)=>a.r.data.localeCompare(b.r.data));
   const aulas=pct(vivos('item'));
+  const revFeitas=vivos('item').reduce((n,i)=>n+(i.revisoes||[]).filter(r=>r.feitaEm===dia()).length,0);
   const feitos=new Set(todos('log').map(l=>l.data));let seq=0;for(let n=feitos.has(dia())?0:-1;feitos.has(dia(n));n--)seq++;
-  const resumos=vivos('item').filter(i=>i.classe==='aula').sort((a,b)=>b.id.localeCompare(a.id)).slice(0,6);
-  const linhaResumo=i=>`<div class="linha"><span><a href="#/aula/${i.id}">${esc(i.nome)}</a><small>${dataBR(i.data)} · ${esc(nomeMat(i.materia))}</small><small>${esc(processando.get(i.id)||(i.resumo?i.resumo.slice(0,160)+(i.resumo.length>160?'…':''):'sem resumo ainda'))}</small></span></div>`;
   const linhaRev=x=>`<div class="linha"><span><a href="#/aula/${x.i.id}">${esc(x.i.nome)}</a><small>${esc(nomeMat(x.i.materia))} · ${x.n+1}ª revisão${x.r.data<dia()?' · atrasada desde '+dataBR(x.r.data):''}</small><span class="acoes">${x.i.resumo?`<a class="btn" href="#/aula/${x.i.id}">Resumo</a>`:''}${atalhos(x.i.id)}</span></span>${botao('revisar','✓ Feita',`data-id="${x.i.id}" data-n="${x.n}"`,'pri')}</div>`;
-  return planoDoDia()+`<h2>Minhas pastas</h2><div class="grade">${todos('ano').sort((a,b)=>a.ordem-b.ordem).map(a=>card('#/ano/'+a.id,'📁',a.nome,materias(a.id).length+' matérias')).join('')}</div>
+  return blocoPendentes()+planoDoDia()+`<h2>Minhas pastas</h2><div class="grade">${todos('ano').sort((a,b)=>a.ordem-b.ordem).map(a=>card('#/ano/'+a.id,'📁',a.nome,materias(a.id).length+' matérias')).join('')}</div>
   <div class="acoes">${botao('novoAno','+ Ano')}</div>
-  <h2>Revisões de hoje · ${hoje.length}</h2>${hoje.map(linhaRev).join('')||'<small>Nenhuma revisão para hoje.</small>'}
+  <h2>Revisões de hoje · ${hoje.length}</h2>${pizza(revFeitas,revFeitas+hoje.length)}${hoje.map(linhaRev).join('')||'<small>Nenhuma revisão para hoje.</small>'}
   ${flashInicio()}
   ${questoesInicio()}
   <h2>Meu progresso</h2><div class="nums">
     <div class="caixa"><strong>${aulas.ok}/${aulas.total}</strong>aulas estudadas${barra(aulas.p)}</div>
-    <div class="caixa"><strong>${seq}</strong>dias seguidos estudando</div></div>
-  ${resumos.length?'<h2>Últimas aulas e resumos</h2>'+resumos.map(linhaResumo).join(''):''}`;
+    <div class="caixa"><strong>${seq}</strong>dias seguidos estudando</div></div>`;
 }
 function telaAno(id){
   const a=D[id];
@@ -849,7 +894,8 @@ function telaFlash(m){
 }
 const telaConfig=()=>caminho()+`<h1>Configuração</h1><label>ID do cliente OAuth do Google<input id="cid" value="${esc(clientId())}"></label>
   <label>Chave da API do Gemini (fica só neste aparelho)<input id="gemini" type="password" autocomplete="off" value="${esc(chave())}"></label>
-  <label>Chave do Groq (reserva para quando o Gemini falhar)<input id="groq" type="password" autocomplete="off" value="${esc(chaveGroq())}"></label>
+  <label>Chave do Groq (Whisper)<input id="groq" type="password" autocomplete="off" value="${esc(chaveGroq())}"></label>
+  <label>Qual IA usar<br><select id="modoIA">${[['auto','Automático: se uma falhar ou der limite, usa a outra'],['groq','Só Groq (Whisper)'],['gemini','Só Gemini']].map(([v,n])=>`<option value="${v}" ${v===modoIA()?'selected':''}>${n}</option>`).join('')}</select></label>
   <label>Modelo<input id="modelo" value="${esc(ler('modelo','')||MODELO)}"></label>
   <label>Ano que estou cursando<br><select id="anoAtual">${todos('ano').sort((a,b)=>a.ordem-b.ordem).map(a=>`<option value="${a.id}" ${a.id===ler('anoAtual','ano2')?'selected':''}>${esc(a.nome)}</option>`).join('')}</select></label>
   <label>Flashcards por dia<input id="limCards" type="number" min="0" value="${limite('limCards',5)}"></label>
@@ -925,6 +971,7 @@ const acoes={
   criar(){const materia=$('#fm').value;let n=0;
     for(const l of $('#fc').value.split('\n')){const [f,...v]=l.split(';');if(f.trim()&&v.join(';').trim()){salvar({id:novoId(),tipo:'card',materia,frente:f.trim(),verso:v.join(';').trim(),prox:dia(),int:0});n++}}
     msg(n?n+' card(s) criado(s).':'Use o formato: pergunta ; resposta')},
+  tentar(){gravarLocal('pausas',{});retomar()},
   processar(id,n){if(n==='1'&&D[id].doc&&!confirm('Refazer substitui o texto do Doc no Drive. Continuar?'))return;processar(id,n==='1').catch(e=>msg('Falha: '+e.message))},
   async criarDoc(id){await entrar();msg('Salvando o resumo no Drive…');await salvarDoc(id);await sync();msg('Resumo salvo no Drive como documento.')},
   async pedido(id){const i=D[id];await navigator.clipboard.writeText(`Faça um resumo organizado desta aula de ${nomeMat(i.materia)} ("${i.nome}") e depois 10 flashcards, um por linha, no formato "pergunta ; resposta". Use só o conteúdo abaixo e aponte trechos que pareçam errados ou confusos.\n\n${i.transcricao||i.notas||''}`);msg('Pedido copiado.')}
@@ -948,7 +995,8 @@ document.addEventListener('input',e=>{
   if(t.dataset.campo)salvar({...D[t.dataset.id],[t.dataset.campo]:t.value});
   if(t.dataset.agenda){gravarLocal('marcadas',[...document.querySelectorAll('[data-agenda]:checked')].map(x=>x.dataset.agenda));gravarLocal('agenda',null)}
   if(t.id==='gemini'||t.id==='groq')gravarLocal('geminiU',Date.now());
-  if(['cid','gemini','groq','modelo','anoAtual','limCards','limQuestoes'].includes(t.id))gravarLocal(t.id,t.value.trim());
+  if(['gemini','groq','modoIA','modelo'].includes(t.id))gravarLocal('pausas',{});
+  if(['cid','gemini','groq','modoIA','modelo','anoAtual','limCards','limQuestoes'].includes(t.id))gravarLocal(t.id,t.value.trim());
 });
 $('#arquivo').onchange=async e=>{
   const files=[...e.target.files];e.target.value='';
