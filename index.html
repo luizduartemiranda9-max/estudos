@@ -233,11 +233,11 @@ async function lerDoc(id,mod){
 async function configNoDrive(){
   let id=(await buscar('config'))[0]?.id;
   const remoto=id?await (await api(`${API}/${id}?alt=media`)).json().catch(()=>({})):{};
-  const u=ler('geminiU',0)||(chave()?1:0);
-  if((remoto.u||0)>u){gravarLocal('gemini',remoto.gemini);gravarLocal('geminiU',remoto.u)}
+  const u=ler('geminiU',0)||(chave()||chaveGroq()?1:0);
+  if((remoto.u||0)>u){gravarLocal('gemini',remoto.gemini||'');gravarLocal('groq',remoto.groq||chaveGroq());gravarLocal('geminiU',remoto.u)}
   else if(u>(remoto.u||0)){
     id??=(await (await json(API,'POST',{name:'config.json',parents:[await raiz()],appProperties:{k:'config'}})).json()).id;
-    await api(`${UP}/${id}?uploadType=media`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({gemini:chave(),u})});
+    await api(`${UP}/${id}?uploadType=media`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({gemini:chave(),groq:chaveGroq(),u})});
   }
 }
 let sincronizando=false,repetir=false,timer,avisoAgenda='';
@@ -285,9 +285,39 @@ async function gem(url,op={}){
   return r;
 }
 const RESERVA='gemini-3.6-flash';
+const GROQ='https://api.groq.com/openai/v1', chaveGroq=()=>ler('groq','');
+async function groq(caminho,montar){
+  for(let n=0;;n++){
+    const op=montar(), r=await fetch(GROQ+caminho,{...op,headers:{Authorization:'Bearer '+chaveGroq(),...op.headers}});
+    if(r.ok)return r.json();
+    const erro=Object.assign(Error('Groq: '+((await r.json().catch(()=>null))?.error?.message||r.status)),{status:r.status});
+    const espera=Number(r.headers.get('retry-after'))||(r.status===429?60:10);
+    if(n>=5||![429,500,502,503].includes(r.status)||espera>300)throw erro;
+    msg(`Limite do Groq, continuando em ${Math.ceil(espera)} s…`);await new Promise(x=>setTimeout(x,espera*1000));
+  }
+}
+async function textoGroq(prompt,json){
+  const j=await groq('/chat/completions',()=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+    model:'openai/gpt-oss-120b',messages:[{role:'user',content:prompt}],reasoning_effort:'low',max_completion_tokens:2500,...(json&&{response_format:{type:'json_object'}})})}));
+  const c=j.choices?.[0];if(!c?.message?.content)throw Error('o Groq não devolveu texto');
+  return c.message.content.trim()+(c.finish_reason==='length'?'\n\n[ATENÇÃO: texto incompleto]':'');
+}
+/* o plano gratuito limita o tamanho de cada pedido, então textos longos vão em partes */
+function pedacos(t,max=11000){
+  const out=[];while(t.length>max){let c=Math.max(t.lastIndexOf('. ',max),t.lastIndexOf(' ',max));if(c<max/2)c=max;out.push(t.slice(0,c+1));t=t.slice(c+1)}
+  out.push(t);return out;
+}
+async function resumoGroq(instrucao,transcricao){
+  const lista=pedacos(transcricao), notas=[];
+  for(const [k,p] of lista.entries()){
+    if(lista.length>1)msg(`Resumindo no Groq: parte ${k+1} de ${lista.length}…`);
+    notas.push(await textoGroq(`${instrucao}${lista.length>1?` Este é o trecho ${k+1} de ${lista.length} da aula.`:''}\n\n${p}`));
+  }
+  return notas.join('\n\n');
+}
 async function pedirTexto(parts,config,unico){
   const principal=unico||ler('modelo','')||MODELO, outro=unico||RESERVA;
-  const tentativas=[[principal,0],[principal,5],[principal,15],[outro,5],[outro,30]];
+  const tentativas=chaveGroq()?[[principal,0],[outro,3]]:[[principal,0],[principal,5],[principal,15],[outro,5],[outro,30]];
   let erro;
   for(const [modelo,espera] of tentativas){
     if(espera){msg('Gemini ocupado, tentando de novo em '+espera+' s…');await new Promise(r=>setTimeout(r,espera*1000))}
@@ -312,6 +342,14 @@ async function audioDe(i){
 }
 const TRANSCRITOR='gemini-3.5-transcribe', BLOCO=4800000; /* ~10 min de MP3 a 64 kbps */
 async function transcreverBloco(blob,mime,i){
+  const vocab=[nomeMat(i.materia),...String(D[i.materia]?.termos||'').split(',')].map(x=>x.trim()).filter(Boolean);
+  if(chaveGroq()&&blob.size<=25e6)try{
+    const ext={'audio/mp3':'mp3','audio/m4a':'m4a','audio/webm':'webm','audio/wav':'wav','audio/ogg':'ogg'}[mime]||'mp3';
+    const j=await groq('/audio/transcriptions',()=>{const f=new FormData();f.append('file',blob,'aula.'+ext);f.append('model','whisper-large-v3');
+      f.append('language','pt');f.append('prompt',('Aula de medicina: '+vocab.join(', ')).slice(0,600));f.append('temperature','0');return {method:'POST',body:f}});
+    if(j.text?.trim())return j.text.trim();
+  }catch(e){if(!chave())throw e;msg('Groq falhou, tentando o Gemini…')}
+  if(!chave())throw Error('configure a chave do Gemini ou do Groq em ⚙');
   const ini=await gem(GEM+'/upload/v1beta/files',{method:'POST',headers:{'X-Goog-Upload-Protocol':'resumable','X-Goog-Upload-Command':'start',
     'X-Goog-Upload-Header-Content-Length':String(blob.size),'X-Goog-Upload-Header-Content-Type':mime,'Content-Type':'application/json'},
     body:JSON.stringify({file:{display_name:i.id}})});
@@ -333,15 +371,21 @@ async function transcrever(i,blob){
   const mime=i.mime==='audio/mp4'?'audio/m4a':i.mime==='audio/mpeg'?'audio/mp3':i.mime;
   const blocos=[];
   if(mime==='audio/mp3')for(let p=0;p<blob.size;p+=BLOCO)blocos.push(blob.slice(p,p+BLOCO,mime));else blocos.push(blob);
-  const textos=[];let prox=0,prontos=0;
-  const trabalhar=async()=>{while(prox<blocos.length){const k=prox++;textos[k]=await transcreverBloco(blocos[k],mime,i);
+  const guardados=ler('parc-'+i.id,{}), textos=[];let prox=0,prontos=0;
+  const trabalhar=async()=>{while(prox<blocos.length){const k=prox++;textos[k]=guardados[k]??=await transcreverBloco(blocos[k],mime,i);
+    gravarLocal('parc-'+i.id,guardados);
     if(blocos.length>1)msg(`Transcrevendo: ${++prontos} de ${blocos.length} partes…`)}};
-  await Promise.all([trabalhar(),trabalhar(),trabalhar()]);
+  const r=await Promise.allSettled((chaveGroq()?[1]:[1,2,3]).map(trabalhar));
+  const falha=r.find(x=>x.status==='rejected');if(falha)throw falha.reason;
+  try{localStorage.removeItem('parc-'+i.id)}catch{}
   return textos.join('\n\n');
 }
 async function gerarEstudo(id){
-  const i=D[id], texto=await gerar([{text:`A partir somente do resumo da aula de ${nomeMat(i.materia)} abaixo, crie exatamente 7 flashcards e 5 questões de múltipla escolha no estilo de prova de medicina, em português. Não invente conteúdo; se não houver conteúdo suficiente, crie menos. Responda só em JSON: {"flashcards":[{"frente":"","verso":""}],"questoes":[{"enunciado":"","alternativas":["","","",""],"correta":0,"explicacao":""}]}. "correta" é o índice (0 a 3) da alternativa certa.\n\n${i.resumo}`}],{responseMimeType:'application/json'});
-  let j;try{j=JSON.parse(texto)}catch{throw Error('o Gemini devolveu flashcards em formato inválido; tente de novo')}
+  const i=D[id], prompt=`A partir somente do resumo da aula de ${nomeMat(i.materia)} abaixo, crie exatamente 7 flashcards e 5 questões de múltipla escolha no estilo de prova de medicina, em português. Não invente conteúdo; se não houver conteúdo suficiente, crie menos. Responda só em JSON: {"flashcards":[{"frente":"","verso":""}],"questoes":[{"enunciado":"","alternativas":["","","",""],"correta":0,"explicacao":""}]}. "correta" é o índice (0 a 3) da alternativa certa.\n\n${i.resumo}`;
+  let texto;
+  try{if(!chave())throw Error('sem chave do Gemini');texto=await gerar([{text:prompt}],{responseMimeType:'application/json'})}
+  catch(e){if(!chaveGroq())throw e;msg('Gemini indisponível, criando no Groq…');texto=await textoGroq(prompt.slice(0,13000),true)}
+  let j;try{j=JSON.parse(texto)}catch{throw Error('a IA devolveu flashcards em formato inválido; tente de novo')}
   const base={materia:i.materia,aula:id};
   if(!daAula('card',id).length)(j.flashcards||[]).filter(c=>c.frente&&c.verso).slice(0,7).forEach((c,n)=>
     salvar({id:`c-${id}-${n}`,tipo:'card',...base,n,frente:String(c.frente),verso:String(c.verso),degrau:0,prox:dia()}));
@@ -350,13 +394,17 @@ async function gerarEstudo(id){
 }
 async function processar(id,refazer,blob){
   if(processando.has(id))return;
-  if(!chave())throw Error('configure a chave do Gemini em ⚙');
+  if(!chave()&&!chaveGroq())throw Error('configure a chave do Gemini ou do Groq em ⚙');
+  naFila(id);
   const etapa=t=>{processando.set(id,t);msg(t);if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()};
   try{
     if(!D[id].transcricao){etapa('Transcrevendo a aula…');const t=await transcrever(D[id],blob);salvar({...D[id],transcricao:t})}
     if(refazer||!D[id].resumo){
     etapa('Gerando o resumo…');
-    const resumo=await gerar([{text:`Faça um resumo de estudo, em português, da aula de ${nomeMat(D[id].materia)} abaixo. Use só o que está na transcrição. Escreva em texto simples, sem Markdown, com títulos curtos e tópicos iniciados por "•". No fim, liste em "Conferir" os trechos duvidosos ou que pareçam errados.\n\n${D[id].transcricao}`}]);
+    const instrucao=`Faça um resumo de estudo, em português, da aula de ${nomeMat(D[id].materia)} abaixo. Use só o que está na transcrição. Escreva em texto simples, sem Markdown, com títulos curtos e tópicos iniciados por "•". No fim, liste em "Conferir" os trechos duvidosos ou que pareçam errados.`;
+    let resumo;
+    try{if(!chave())throw Error('sem chave do Gemini');resumo=await gerar([{text:instrucao+'\n\n'+D[id].transcricao}])}
+    catch(e){if(!chaveGroq())throw e;msg('Gemini indisponível, resumindo no Groq…');resumo=await resumoGroq(instrucao,D[id].transcricao)}
     salvar({...D[id],resumo,docSujo:true});
     }
     if(!D[id].revisoes)salvar({...D[id],revisoes:agendaRev(D[id].data)});
@@ -413,6 +461,11 @@ async function paginas(url){
   do{const j=await (await api(url+(pag&&'&pageToken='+pag))).json();todosItens.push(...(j.items||[]));pag=j.nextPageToken||''}while(pag);
   return todosItens;
 }
+function marcarRevisao(id,n){
+  const i=D[id];if(!i.revisoes?.[n]||i.revisoes[n].feita)return;
+  const revisoes=i.revisoes.map((r,k)=>k===n?{...r,feita:true}:k===n+1?{...r,data:dia(DEGRAUS[k]??r.data)}:r);
+  salvar({...i,revisoes,estudada:true});registrar();
+}
 async function tarefas(){
   if(!tk?.tar)return;
   let lista=(await paginas(TAR+'/users/@me/lists?maxResults=100')).find(l=>l.title==='Central de Estudos');
@@ -423,13 +476,21 @@ async function tarefas(){
   }
   for(const [ref,t] of mapa){const i=D[ref.split(':')[0]];
     if(!t.deleted&&t.status!=='completed'&&i&&(i.del||D[i.materia]?.del))await api(`${base}/${t.id}`,{method:'DELETE'})}
-  for(const {id} of vivos('item').filter(i=>i.revisoes))for(let n=0;n<D[id].revisoes.length;n++){
-    const i=D[id], r=i.revisoes[n], ref=`${id}:${n}`, t=mapa.get(ref);
-    if(!t){if(!r.feita)await json(base,'POST',{title:`Revisar ${i.nome} (${n+1}ª revisão)`,due:r.data+'T00:00:00.000Z',
-      notes:`${nomeMat(i.materia)}: resumo, flashcards e questões\n${location.origin+location.pathname}#/aula/${id}\nref:${ref}`})}
-    else if(!t.deleted){
-      if(t.status==='completed'&&!r.feita){salvar({...i,revisoes:i.revisoes.map((x,k)=>k===n?{...x,feita:true}:x)});registrar()}
-      else if(r.feita&&t.status!=='completed')await json(`${base}/${t.id}`,'PATCH',{status:'completed'});
+  /* primeiro registra o que foi marcado na agenda */
+  for(const [ref,t] of mapa){const [id,n]=ref.split(':');
+    if(!t.deleted&&t.status==='completed'&&D[id]&&!D[id].del)marcarRevisao(id,+n)}
+  /* só a próxima revisão de cada aula vira tarefa, para não acumular datas que ainda vão mudar */
+  for(const {id} of vivos('item').filter(i=>i.revisoes)){
+    const i=D[id], proxima=i.revisoes.findIndex(r=>!r.feita);
+    for(let n=0;n<i.revisoes.length;n++){
+      const r=i.revisoes[n], ref=`${id}:${n}`, t=mapa.get(ref), due=r.data+'T00:00:00.000Z';
+      if(!t){if(n===proxima)await json(base,'POST',{title:`Revisar ${i.nome} (${n+1}ª revisão)`,due,
+        notes:`${nomeMat(i.materia)}: resumo, flashcards e questões\n${location.origin+location.pathname}#/aula/${id}\nref:${ref}`})}
+      else if(!t.deleted){
+        if(r.feita){if(t.status!=='completed')await json(`${base}/${t.id}`,'PATCH',{status:'completed'})}
+        else if(n!==proxima){await json(`${base}/${t.id}`,'PATCH',{notes:''});await api(`${base}/${t.id}`,{method:'DELETE'})}
+        else if(t.due&&t.due.slice(0,10)!==r.data)await json(`${base}/${t.id}`,'PATCH',{due});
+      }
     }
   }
 }
@@ -446,7 +507,7 @@ async function retomar(){
     for(const id of fila()){
       const i=D[id];
       if(!i||i.del){tirarDaFila(id);continue}
-      if(!chave()||processando.has(id)||!(locais.has(id)||(i.drive&&logado())))continue;
+      if((!chave()&&!chaveGroq())||processando.has(id)||!(locais.has(id)||(i.drive&&logado())))continue;
       await processar(id);
     }
   }catch(e){msg('Ficou pendente, vou tentar de novo: '+e.message)}
@@ -505,7 +566,7 @@ async function gravar(materia,bim){
       await fila;rec=null;await atualizarLocais();render();
       if(!navigator.onLine){msg('Sem internet: aula guardada neste aparelho. O envio será feito quando a conexão voltar.');return}
       msg('Enviando a aula ao Drive…');
-      if(chave()){const ps=await partes(i.id);
+      if(chave()||chaveGroq()){const ps=await partes(i.id);
         if(ps.length)processar(i.id,false,new Blob(ps.map(p=>p.blob),{type:i.mime})).catch(e=>msg('Transcrição não concluída: '+e.message))}
       try{await (r.login||Promise.resolve());await enviar(D[i.id]);await sync();msg('Aula salva no Drive.')}
       catch(e){msg('Aula guardada neste aparelho. Envio falhou: '+e.message)}
@@ -528,31 +589,28 @@ const nomeMat=m=>D[m]?.nome??'';
 
 function flashInicio(){
   const fila=cardsHoje().sort((a,b)=>a.prox.localeCompare(b.prox)||a.id.localeCompare(b.id)),c=fila[0];
-  if(!c)return '';
-  return `<h2>Flashcards de hoje · ${fila.length}</h2><div class="caixa flash"><small>${esc(nomeMat(c.materia))}${c.aula?' · '+esc(D[c.aula].nome):''}</small>${esc(virado?c.verso:c.frente)}</div><div class="acoes">${virado?
-    botao('virar','Ver pergunta')+botao('nota','Errei',`data-id="${c.id}" data-n="0"`)+botao('nota','Difícil',`data-id="${c.id}" data-n="1"`)+botao('nota','Fácil',`data-id="${c.id}" data-n="2"`,'pri'):botao('virar','Virar','','pri')}</div>`;
+  const topo=`<h2>Flashcards de hoje · ${fila.length}</h2>`, gerenciar='<div class="acoes"><a class="btn" href="#/flash">Criar e gerenciar cards</a></div>';
+  if(!c)return topo+'<small>Nenhum flashcard para hoje.</small>'+gerenciar;
+  return topo+`<div class="caixa flash"><small>${esc(nomeMat(c.materia))}${c.aula?' · '+esc(D[c.aula].nome):''}</small>${esc(virado?c.verso:c.frente)}</div><div class="acoes">${virado?
+    botao('virar','Ver pergunta')+botao('nota','Errei',`data-id="${c.id}" data-n="0"`)+botao('nota','Difícil',`data-id="${c.id}" data-n="1"`)+botao('nota','Fácil',`data-id="${c.id}" data-n="2"`,'pri'):botao('virar','Virar','','pri')}</div>`+gerenciar;
 }
 function inicio(){
-  const rev=pendentesRev(),hoje=rev.filter((x,k)=>x.r.data<=dia()&&rev.findIndex(y=>y.i.id===x.i.id)===k),prox=rev.filter(x=>x.r.data>dia()).slice(0,5);
-  const aulas=pct(vivos('item')), cards=cardsHoje().length;
+  /* só o que vence hoje ou ficou atrasado; no máximo a próxima revisão de cada aula */
+  const hoje=vivos('item').flatMap(i=>{const n=(i.revisoes||[]).findIndex(r=>!r.feita);return n>=0&&i.revisoes[n].data<=dia()?[{i,n,r:i.revisoes[n]}]:[]})
+    .sort((a,b)=>a.r.data.localeCompare(b.r.data));
+  const aulas=pct(vivos('item'));
   const feitos=new Set(todos('log').map(l=>l.data));let seq=0;for(let n=feitos.has(dia())?0:-1;feitos.has(dia(n));n--)seq++;
-  const porMat=todos('materia').map(m=>({m,s:pct(itensDe(m.id))})).filter(x=>x.s.total);
   const resumos=vivos('item').filter(i=>i.classe==='aula').sort((a,b)=>b.id.localeCompare(a.id)).slice(0,6);
-  const linhaResumo=i=>`<div class="linha"><span><a href="#/aula/${i.id}">${esc(i.nome)}</a><small>${dataBR(i.data)} · ${esc(nomeMat(i.materia))}</small><small>${esc(processando.get(i.id)||(i.resumo?i.resumo.slice(0,160)+(i.resumo.length>160?'…':''):'sem resumo ainda'))}</small><span class="acoes">${atalhos(i.id)}</span></span></div>`;
-  const linhaRev=x=>`<div class="linha"><span><a href="#/aula/${x.i.id}">${esc(x.i.nome)}</a><small>${esc(nomeMat(x.i.materia))} · revisão ${x.n+1} · ${dataBR(x.r.data)}${x.r.data<dia()?' · atrasada':''}</small>${x.r.data<=dia()?'<span class="acoes">'+(x.i.resumo?`<a class="btn" href="#/aula/${x.i.id}">Resumo</a>`:'')+atalhos(x.i.id)+'</span>':''}</span>${x.r.data<=dia()?botao('revisar','Feita',`data-id="${x.i.id}" data-n="${x.n}"`):''}</div>`;
-  return planoDoDia()+`<h1>Minhas pastas</h1><div class="grade">${todos('ano').sort((a,b)=>a.ordem-b.ordem).map(a=>card('#/ano/'+a.id,'📁',a.nome,materias(a.id).length+' matérias')).join('')}</div>
+  const linhaResumo=i=>`<div class="linha"><span><a href="#/aula/${i.id}">${esc(i.nome)}</a><small>${dataBR(i.data)} · ${esc(nomeMat(i.materia))}</small><small>${esc(processando.get(i.id)||(i.resumo?i.resumo.slice(0,160)+(i.resumo.length>160?'…':''):'sem resumo ainda'))}</small></span></div>`;
+  const linhaRev=x=>`<div class="linha"><span><a href="#/aula/${x.i.id}">${esc(x.i.nome)}</a><small>${esc(nomeMat(x.i.materia))} · ${x.n+1}ª revisão${x.r.data<dia()?' · atrasada desde '+dataBR(x.r.data):''}</small><span class="acoes">${x.i.resumo?`<a class="btn" href="#/aula/${x.i.id}">Resumo</a>`:''}${atalhos(x.i.id)}</span></span>${botao('revisar','✓ Feita',`data-id="${x.i.id}" data-n="${x.n}"`,'pri')}</div>`;
+  return planoDoDia()+`<h2>Minhas pastas</h2><div class="grade">${todos('ano').sort((a,b)=>a.ordem-b.ordem).map(a=>card('#/ano/'+a.id,'📁',a.nome,materias(a.id).length+' matérias')).join('')}</div>
   <div class="acoes">${botao('novoAno','+ Ano')}</div>
-  ${resumos.length?'<h2>Últimas aulas e resumos</h2>'+resumos.map(linhaResumo).join(''):''}
+  <h2>Revisões de hoje · ${hoje.length}</h2>${hoje.map(linhaRev).join('')||'<small>Nenhuma revisão para hoje.</small>'}
   ${flashInicio()}
   <h2>Meu progresso</h2><div class="nums">
     <div class="caixa"><strong>${aulas.ok}/${aulas.total}</strong>aulas estudadas${barra(aulas.p)}</div>
-    <div class="caixa"><strong>${hoje.length}</strong>revisões para hoje</div>
-    <div class="caixa"><strong>${cards}</strong>flashcards para hoje</div>
     <div class="caixa"><strong>${seq}</strong>dias seguidos estudando</div></div>
-  <div class="acoes"><a class="btn pri" href="#/flash">Flashcards</a></div>
-  <h2>Revisões de hoje</h2>${hoje.map(linhaRev).join('')||'<small>Nada pendente.</small>'}
-  ${prox.length?'<h2>Próximas</h2>'+prox.map(linhaRev).join(''):''}
-  ${porMat.length?'<h2>Por matéria</h2>'+porMat.map(x=>`<div class="caixa" style="margin-bottom:8px">${esc(x.m.nome)}<small>${x.s.ok} de ${x.s.total} aulas</small>${barra(x.s.p)}</div>`).join(''):''}`;
+  ${resumos.length?'<h2>Últimas aulas e resumos</h2>'+resumos.map(linhaResumo).join(''):''}`;
 }
 function telaAno(id){
   const a=D[id];
@@ -612,6 +670,7 @@ function telaFlash(m){
 }
 const telaConfig=()=>caminho()+`<h1>Configuração</h1><label>ID do cliente OAuth do Google<input id="cid" value="${esc(clientId())}"></label>
   <label>Chave da API do Gemini (fica só neste aparelho)<input id="gemini" type="password" autocomplete="off" value="${esc(chave())}"></label>
+  <label>Chave do Groq (reserva para quando o Gemini falhar)<input id="groq" type="password" autocomplete="off" value="${esc(chaveGroq())}"></label>
   <label>Modelo<input id="modelo" value="${esc(ler('modelo','')||MODELO)}"></label>
   <label>Ano que estou cursando<br><select id="anoAtual">${todos('ano').sort((a,b)=>a.ordem-b.ordem).map(a=>`<option value="${a.id}" ${a.id===ler('anoAtual','ano2')?'selected':''}>${esc(a.nome)}</option>`).join('')}</select></label>
   <h2>Agendas no plano do dia</h2>${agendas.map(c=>`<div><input type="checkbox" style="width:auto" data-agenda="${esc(c.id)}" ${(ler('marcadas',null)?.includes(c.id)??c.principal)?'checked':''}> ${esc(c.nome)}</div>`).join('')||'<small>Sincronize para listar suas agendas.</small>'}`;
@@ -653,13 +712,13 @@ const acoes={
   async enviar(id){await entrar();msg('Enviando…');await enviar(D[id]);await sync()},
   async baixar(id){const l=document.createElement('a');l.href=URL.createObjectURL(new Blob((await partes(id)).map(p=>p.blob),{type:D[id].mime}));l.download=D[id].arquivo;l.click()},
   estudei(id){salvar({...D[id],estudada:true,revisoes:D[id].revisoes||agendaRev(dia())});registrar()},
-  revisar(id,n){const r=D[id].revisoes.map((x,k)=>k===+n?{...x,feita:true}:x);salvar({...D[id],revisoes:r});registrar()},
+  revisar(id,n){marcarRevisao(id,+n)},
   virar(){virado=!virado},
   responder(id,n){respostas[id]=+n;registrar()},
   refazerQuiz(){respostas={}},
   nota(id,n){const c=D[id];
     if(c.aula){const degrau=+n===0?c.degrau:c.degrau+1;
-      let prox=+n===0?dia(1):c.degrau>=DEGRAUS.length?'9999-12-31':somar(D[c.aula].data,DEGRAUS[c.degrau]);
+      let prox=+n===0?dia(1):c.degrau>=DEGRAUS.length?'9999-12-31':dia(DEGRAUS[c.degrau]);
       if(prox<=dia())prox=dia(1);
       salvar({...c,degrau,prox});virado=false;registrar();return}
     const int=+n===0?0:+n===1?Math.max(1,Math.round((c.int||0)*1.2)):Math.max(3,Math.round((c.int||0)*2.5));
@@ -685,8 +744,8 @@ document.addEventListener('input',e=>{
   const t=e.target;
   if(t.dataset.campo)salvar({...D[t.dataset.id],[t.dataset.campo]:t.value});
   if(t.dataset.agenda){gravarLocal('marcadas',[...document.querySelectorAll('[data-agenda]:checked')].map(x=>x.dataset.agenda));gravarLocal('agenda',null)}
-  if(t.id==='gemini')gravarLocal('geminiU',Date.now());
-  if(['cid','gemini','modelo','anoAtual'].includes(t.id))gravarLocal(t.id,t.value.trim());
+  if(t.id==='gemini'||t.id==='groq')gravarLocal('geminiU',Date.now());
+  if(['cid','gemini','groq','modelo','anoAtual'].includes(t.id))gravarLocal(t.id,t.value.trim());
 });
 $('#arquivo').onchange=async e=>{
   const files=[...e.target.files];e.target.value='';
