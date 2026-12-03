@@ -389,6 +389,7 @@ async function audioDe(i){
   await entrar();
   return (await api(`${API}/${i.drive}?alt=media`)).blob();
 }
+const usadas=new Set();
 const TRANSCRITOR='gemini-3.5-transcribe', BLOCO=4800000; /* ~10 min de MP3 a 64 kbps */
 const geminiLivre=()=>usaGemini()&&[TRANSCRITOR,ler('modelo','')||MODELO,RESERVA].some(m=>!emPausa('g:'+m));
 const groqLivre=()=>usaGroq()&&!emPausa('groq-audio');
@@ -398,7 +399,7 @@ async function transcreverBloco(blob,mime,i){
     const ext={'audio/mp3':'mp3','audio/m4a':'m4a','audio/webm':'webm','audio/wav':'wav','audio/ogg':'ogg'}[mime]||'mp3';
     const j=await groq('/audio/transcriptions',()=>{const f=new FormData();f.append('file',blob,'aula.'+ext);f.append('model','whisper-large-v3');
       f.append('language','pt');f.append('prompt',('Aula de medicina: '+vocab.join(', ')).slice(0,600));f.append('temperature','0');return {method:'POST',body:f}});
-    if(j.text?.trim())return j.text.trim();
+    if(j.text?.trim()){usadas.add('Groq (Whisper)');return j.text.trim()}
   }catch(e){if(!usaGemini())throw e;msg('Groq falhou, tentando o Gemini…')}
   if(!usaGemini())throw Error('não há IA disponível para este áudio; confira as chaves e a opção de IA em ⚙');
   if(!geminiLivre())throw limite429('Gemini no limite por enquanto');
@@ -411,6 +412,7 @@ async function transcreverBloco(blob,mime,i){
   const audio={file_data:{mime_type:mime,file_uri:f.uri}};
   const termos=[nomeMat(i.materia),...String(D[i.materia]?.termos||'').split(',')].map(x=>x.trim()).filter(Boolean).slice(0,100);
   try{
+    usadas.add('Gemini');
     try{return await gerar([audio],{audioTranscriptionConfig:{languageCodes:['pt-BR'],customVocabulary:termos,mode:'SMART'}},TRANSCRITOR)}
     catch(e){
       if(![400,403,404,429,500,503].includes(e.status))throw e;
@@ -434,15 +436,25 @@ async function transcrever(i,blob){
   return textos.join('\n\n');
 }
 /* o que entra no resumo: edite aqui para mudar o filtro */
-const FOCO='A gravação é de uma sala de aula e a transcrição pode misturar a aula com conversas paralelas. Considere apenas o conteúdo da matéria: a explicação do professor, os exemplos e casos clínicos, as dicas sobre prova e as perguntas de alunos sobre o tema junto com a resposta. Ignore conversas paralelas, assuntos pessoais, chamada, avisos sem relação com o estudo, brincadeiras e ruídos. Se houver aviso de prova, trabalho ou prazo, coloque em "Avisos". Se um trecho for da matéria mas você tiver dúvida de quem falou ou se está certo, não descarte: coloque em "Conferir". Quando o professor disser claramente que um conteúdo ou uma questão vai cair na prova (por exemplo "isso cai na prova", "vou cobrar isso"), comece a linha com "⭐ CAI NA PROVA:" e registre o que ele disse. Marque somente o que ele sinalizar; não deduza.';
-/* junta no topo do resumo tudo o que foi marcado para a prova */
+const FOCO='A gravação é de uma sala de aula e a transcrição pode misturar a aula com conversas paralelas. Considere apenas o conteúdo da matéria: a explicação do professor, os exemplos e casos clínicos, as dicas sobre prova e as perguntas de alunos sobre o tema junto com a resposta. Ignore conversas paralelas, assuntos pessoais, chamada, avisos sem relação com o estudo, brincadeiras e ruídos. Se houver aviso de prova, trabalho ou prazo, coloque em "Avisos". Se um trecho for da matéria mas você tiver dúvida de quem falou ou se está certo, não descarte: coloque em "Conferir". Não use estrelas nem afirme que algo cai na prova: essa marcação é feita pelo próprio site.';
+/* o destaque de prova não é decidido pela IA: só vale o que está dito na transcrição, citado ao pé da letra */
 const TITULO_PROVA='⭐ O QUE O PROFESSOR DISSE QUE CAI NA PROVA';
-const destacar=r=>{
-  if(r.startsWith(TITULO_PROVA))return r;
-  const l=[...new Set(r.split('\n').filter(x=>x.includes('⭐')).map(x=>'• '+x.slice(x.indexOf('⭐')).replace(/^⭐\s*(CAI NA PROVA)?\s*:?\s*/i,'')).filter(x=>x.length>4))];
-  return l.length?`${TITULO_PROVA}\n${l.join('\n')}\n\n${r}`:r;
+const SINAL=/\b(cai|cair|caira|caiu|vai estar|vai ter|estara)\b[^.!?]{0,30}\b(na|em|nessa|nesta) (minha |nossa )?prova\b|\b(vou|vamos|irei) (cobrar|perguntar)\b|\b(vai ser|sera) cobrad[oa]\b|\b(importante|atencao) (para|pra) (a )?prova\b|\bquestao (de|da|na|para a|pra) prova\b|\b(isso|isto) (e|vai ser) (questao de )?prova\b/;
+const semAcento=x=>x.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+function falasDeProva(transcricao){
+  const f=String(transcricao||'').split(/(?<=[.!?])\s+|\n+/).map(x=>x.trim()).filter(Boolean), usar=new Set();
+  f.forEach((x,k)=>{const n=semAcento(x);if(!SINAL.test(n)||/\bnao (vai |vou |sera )?(cai|cair|cobrar|cobrado)/.test(n))return;
+    /* a frase anterior e a seguinte costumam trazer o assunto */
+    for(const j of [k-1,k,k+1])if(f[j])usar.add(j)});
+  const trechos=[];let ant=-2;
+  for(const k of [...usar].sort((a,b)=>a-b)){if(k===ant+1)trechos[trechos.length-1]+=' '+f[k];else trechos.push(f[k]);ant=k}
+  return trechos;
+}
+const destacar=(resumo,transcricao)=>{
+  const limpo=resumo.replace(/⭐\s*(CAI NA PROVA\s*:?)?\s*/gi,''), falas=falasDeProva(transcricao);
+  return falas.length?`${TITULO_PROVA}\n${falas.map(x=>`• ⭐ "${x}"`).join('\n')}\n\n${limpo}`:limpo;
 };
-const PRIORIDADE=' Os trechos marcados com ⭐ são o que o professor disse que cai na prova: crie primeiro os itens sobre eles e acrescente "prova":true apenas nesses itens.';
+const PRIORIDADE=' As falas marcadas com ⭐ no topo são o que o professor disse que cai na prova: crie primeiro os itens sobre eles e acrescente "prova":true apenas nesses itens.';
 const selo=x=>x.prova?'⭐ Cai na prova · ':'';
 /* padrão das questões: edite aqui para mudar o estilo */
 const ESTILO='Padrão de prova de residência médica no Brasil: a maioria das questões deve começar com um caso clínico curto e realista (idade, sexo, queixa, história, exame físico ou laboratório pertinentes) e exigir raciocínio (diagnóstico provável, mecanismo, conduta ou interpretação), não decoreba. Use 4 alternativas plausíveis e só uma correta. Na explicação, diga por que a correta está certa e por que cada uma das outras está errada. O cenário do caso pode ser criado por você, mas o conhecimento cobrado tem de estar no material; se o material for de ciência básica, aplique o mecanismo a uma situação clínica sem exigir conduta que ele não ensine. Não invente doses nem dados que não estejam no material. Nos flashcards, prefira perguntas de aplicação (mini caso ou "por que"), com respostas curtas.';
@@ -471,7 +483,7 @@ async function processar(id,refazer,blob){
   refazer=refazer||D[id].refazer;
   const etapa=t=>{processando.set(id,t);msg(t);if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()};
   try{
-    if(!D[id].transcricao){etapa('Transcrevendo a aula…');const t=await transcrever(D[id],blob);salvar({...D[id],transcricao:t})}
+    if(!D[id].transcricao){etapa('Transcrevendo a aula…');usadas.clear();const t=await transcrever(D[id],blob);salvar({...D[id],transcricao:t,transcritor:[...usadas].join(' e ')})}
     if(refazer||!D[id].resumo){
     etapa('Gerando o resumo…');
     const instrucao=`Faça um resumo de estudo, em português, da aula de ${nomeMat(D[id].materia)} abaixo. Use só o que está na transcrição. ${FOCO} Escreva em texto simples, sem Markdown, com títulos curtos e tópicos iniciados por "•". No fim, liste em "Conferir" os trechos duvidosos ou que pareçam errados.`;
@@ -485,7 +497,7 @@ async function processar(id,refazer,blob){
     }catch(e){msg('Sem os slides por enquanto: '+e.message)}
     if(!resumo)try{resumo=await gerar([{text:instrucao+'\n\n'+D[id].transcricao}])}
     catch(e){if(!usaGroq())throw e;salvar({...D[id],slides:[],slidesVistos:[]});msg('Gemini indisponível, resumindo no Groq…');resumo=await resumoGroq(instrucao,D[id].transcricao,id)}
-    salvar({...D[id],resumo:destacar(resumo),docSujo:true,refazer:false});
+    salvar({...D[id],resumo:destacar(resumo,D[id].transcricao),docSujo:true,refazer:false});
     }
     if(!D[id].revisoes)salvar({...D[id],revisoes:agendaRev(D[id].data)});
     if(!daAula('card',id).length||!daAula('questao',id).length){etapa('Criando flashcards e questões…');await gerarEstudo(id)}
@@ -778,7 +790,7 @@ async function aplicarSlides(id,ids,vistos){
   const etapa=t=>{processando.set(id,t);msg(t);if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()};
   etapa('Corrigindo a aula com os slides…');
   const resumo=await resumoComSlides(id,ids), i=D[id];
-  salvar({...i,resumo:destacar(resumo),docSujo:true,slides:ids,slidesVistos:[...new Set([...(i.slidesVistos||[]),...vistos])],
+  salvar({...i,resumo:destacar(resumo,i.transcricao),docSujo:true,slides:ids,slidesVistos:[...new Set([...(i.slidesVistos||[]),...vistos])],
     ...(i.doc&&{doc:null,arquivarDoc:i.doc}),refazerEstudo:true});
   etapa('Refazendo flashcards e questões…');await gerarEstudo(id,true);
   salvar({...D[id],refazerEstudo:false});
@@ -877,7 +889,7 @@ function telaAula(id){
   ${botao('renomear','Renomear',`data-id="${id}"`)}${botao('apagar','Apagar',`data-id="${id}"`,'perigo')}</div>${processando.has(id)?'<p>'+esc(processando.get(id))+'</p>':''}
   ${(i.revisoes||[]).length?'<small>Revisões: '+i.revisoes.map(r=>dataBR(r.data)+(r.feita?' ✓':'')).join(' · ')+'</small>':''}
   ${blocoSlides(i)}
-  ${campo('notas','Minhas anotações')}${campo('transcricao','Transcrição')}
+  ${campo('notas','Minhas anotações')}${campo('transcricao','Transcrição'+(i.transcritor?' · feita por '+i.transcritor:''))}
   <div class="acoes">${botao('pedido','Copiar pedido de resumo e flashcards',`data-id="${id}"`)}</div>${i.doc?`<h2>Resumo</h2><div class="acoes"><a class="btn pri" target="_blank" rel="noopener" href="https://docs.google.com/document/d/${encodeURIComponent(i.doc)}/edit">Editar no Google Docs</a></div><div class="caixa" style="white-space:pre-wrap">${esc(i.resumo)}</div>`:campo('resumo','Resumo')+(i.resumo?`<div class="acoes">${botao('criarDoc','Salvar resumo no Drive',`data-id="${id}"`,'pri')}</div>`:'')}`;
 }
 let virado=false;
