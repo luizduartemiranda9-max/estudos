@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="theme-color" content="#000000">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Central de Estudos</title>
+<style>
+:root{color-scheme:dark;--bg:#000;--card:#0e0e0e;--fg:#fff;--mut:#a3a3a3;--ac:#fff;--bd:#2e2e2e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
+header,main,#barra,#msg{max-width:880px;margin:auto;padding:0 16px}
+header{display:flex;gap:8px;align-items:center;justify-content:space-between;padding-top:14px;flex-wrap:wrap}
+header a{font-weight:700;font-size:1.15rem;color:var(--fg);text-decoration:none}
+main{padding-bottom:90px}
+h1{font-size:1.4rem;margin:16px 0 10px}h2{font-size:1.05rem;margin:22px 0 8px}
+nav{font-size:.9rem;margin-top:12px;color:var(--mut)}a{color:var(--ac)}
+.grade{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.pasta,.caixa,.linha{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px}
+.pasta{display:block;text-decoration:none;color:var(--fg);font-weight:600}
+.pasta b{filter:grayscale(1);display:block;font-size:1.8rem;font-weight:400}
+small{display:block;color:var(--mut);font-weight:400}
+.linha{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:8px}
+.barra{height:6px;background:var(--bd);border-radius:6px;margin-top:8px;overflow:hidden}
+.barra i{display:block;height:100%;background:var(--ac)}
+.nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.nums strong{display:block;font-size:1.7rem}
+button,.btn,input,textarea,select{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:9px 12px}
+button,.btn{cursor:pointer;display:inline-block}
+.pri{background:#fff;border-color:#fff;color:#000}
+.perigo{border-style:dashed}
+input,textarea{width:100%;background:var(--bg)}textarea{min-height:130px;resize:vertical}
+label{display:block;margin:12px 0;color:var(--mut);font-size:.9rem}
+.acoes{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+#barra{position:fixed;left:0;right:0;bottom:12px}
+#barra div{background:#fff;color:#000;border-radius:12px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center}
+#msg{color:var(--mut);font-size:.9rem;min-height:1.3em}
+.flash{text-align:center;font-size:1.2rem;padding:36px 16px;white-space:pre-wrap}
+.linha>span:first-child{filter:grayscale(1)}
+</style>
+</head>
+<body>
+<header><a href="#/">Central de Estudos</a><span><button data-a="sync">Sincronizar</button> <a class="btn" href="#/config">⚙</a></span></header>
+<div id="msg" role="status"></div>
+<main id="app"></main>
+<div id="barra" hidden><div><span id="tempo"></span><button data-a="parar">Parar e salvar</button></div></div>
+<input type="file" id="arquivo" multiple hidden>
+<script src="https://accounts.google.com/gsi/client" async></script>
+<script>
+/* Para não digitar o ID em cada aparelho, cole-o entre as aspas abaixo */
+const CLIENT_ID='';
+
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const msg=t=>$('#msg').textContent=t;
+const ler=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const gravarLocal=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{msg('Não foi possível salvar neste navegador.')}};
+const novoId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const dia=(n=0)=>{const d=new Date();d.setDate(d.getDate()+n);return d.toLocaleDateString('sv')};
+const dataBR=s=>s.split('-').reverse().join('/');
+
+/* ---------- dados: um registro por item; na sincronização vence o mais recente ---------- */
+let D={};
+function semear(){
+  const poe=r=>{D[r.id]??={...r,u:0}};
+  [1,2,3,4].forEach(n=>poe({id:'ano'+n,tipo:'ano',nome:n+'º ano',ordem:n}));
+  ['Imunologia','Fisiologia','Farmacologia','Microbiologia','Patologia','Parasitologia','Bioética','Saúde Coletiva','Bioestatística','METEP','Habilidades Clínicas']
+    .forEach((nome,i)=>poe({id:'m2-'+i,tipo:'materia',pai:'ano2',nome}));
+}
+const todos=(tipo,f=()=>true)=>Object.values(D).filter(r=>r.tipo===tipo&&!r.del&&f(r));
+function salvar(r){r.u=Date.now();D[r.id]=r;persistir();agendar()}
+const materias=ano=>todos('materia',m=>m.pai===ano).sort((a,b)=>a.nome.localeCompare(b.nome));
+const itensDe=m=>todos('item',i=>i.materia===m);
+const vivos=tipo=>todos(tipo,r=>D[r.materia]&&!D[r.materia].del);
+const pendentesRev=()=>vivos('item').flatMap(i=>(i.revisoes||[]).map((r,n)=>({i,r,n}))).filter(x=>!x.r.feita).sort((a,b)=>a.r.data.localeCompare(b.r.data));
+const cardsHoje=(m)=>vivos('card').filter(c=>c.prox<=dia()&&(!m||c.materia===m));
+
+/* ---------- arquivos aguardando envio (ficam no aparelho até o Drive confirmar) ---------- */
+const abrir=new Promise((ok,no)=>{const r=indexedDB.open('central',2);
+  r.onupgradeneeded=()=>{const n=r.result.objectStoreNames;
+    if(!n.contains('partes'))r.result.createObjectStore('partes',{autoIncrement:true}).createIndex('item','item');
+    if(!n.contains('dados'))r.result.createObjectStore('dados')};
+  r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+async function idb(modo,fn){const d=await abrir;return new Promise((ok,no)=>{const t=d.transaction('partes',modo),r=fn(t.objectStore('partes'));
+  t.oncomplete=()=>ok(r&&r.result);t.onerror=t.onabort=()=>no(t.error)})}
+async function dados(modo,fn){const d=await abrir;return new Promise((ok,no)=>{const t=d.transaction('dados',modo),r=fn(t.objectStore('dados'));
+  t.oncomplete=()=>ok(r.result);t.onerror=t.onabort=()=>no(t.error)})}
+const persistir=()=>dados('readwrite',s=>s.put(D,'central')).catch(()=>msg('Não foi possível salvar neste aparelho.'));
+const guardar=(item,blob)=>idb('readwrite',s=>s.add({item,blob}));
+const partes=item=>idb('readonly',s=>s.index('item').getAll(item));
+const limpar=item=>idb('readwrite',s=>{s.index('item').getAllKeys(item).onsuccess=e=>e.target.result.forEach(k=>s.delete(k))});
+let locais=new Set();
+const atualizarLocais=async()=>{locais=new Set((await idb('readonly',s=>s.getAll())).map(p=>p.item))};
+
+/* ---------- Google Drive ---------- */
+let tk=null;try{tk=JSON.parse(sessionStorage.tk)}catch{}
+const clientId=()=>CLIENT_ID||ler('cid','');
+const logado=()=>tk&&Date.now()<tk.ate;
+function entrar(){return new Promise((ok,no)=>{
+  if(logado())return ok();
+  if(!clientId())return no(Error('configure o ID do cliente em ⚙'));
+  if(!window.google?.accounts)return no(Error('o login do Google não carregou'));
+  google.accounts.oauth2.initTokenClient({client_id:clientId(),scope:'https://www.googleapis.com/auth/drive.file',
+    callback:r=>{if(r.error)return no(Error(r.error));tk={t:r.access_token,ate:Date.now()+(r.expires_in-60)*1000};try{sessionStorage.tk=JSON.stringify(tk)}catch{}ok()},
+    error_callback:e=>no(Error(e.type))}).requestAccessToken();
+})}
+const API='https://www.googleapis.com/drive/v3/files', UP='https://www.googleapis.com/upload/drive/v3/files';
+async function api(url,op={}){
+  if(!logado())throw Error('toque em Sincronizar para entrar no Google');
+  const r=await fetch(url,{...op,headers:{Authorization:'Bearer '+tk.t,...op.headers}});
+  if(!r.ok){if(r.status===401)tk=null;throw Error('Google Drive respondeu '+r.status)}
+  return r;
+}
+const json=(url,metodo,corpo)=>api(url,{method:metodo,headers:{'Content-Type':'application/json'},body:JSON.stringify(corpo)});
+async function buscar(k){
+  const q=`appProperties has { key='k' and value='${k}' } and trashed=false`;
+  return (await (await api(API+'?orderBy=createdTime&fields=files(id)&q='+encodeURIComponent(q))).json()).files;
+}
+const pastas={};
+function pasta(k,nome,pai){
+  return pastas[k]??=(async()=>{
+    const a=await buscar(k);if(a.length)return a[0].id;
+    return (await (await json(API,'POST',{name:nome,mimeType:'application/vnd.google-apps.folder',appProperties:{k},...(pai&&{parents:[pai]})})).json()).id;
+  })().catch(e=>{delete pastas[k];throw e});
+}
+const raiz=()=>pasta('raiz','Central de Estudos');
+async function destino(i){
+  const m=D[i.materia],a=D[m.pai];
+  const pa=await pasta(a.id,a.nome,await raiz()), pm=await pasta(m.id,m.nome,pa);
+  return pasta(m.id+'-b'+i.bim,i.bim+'º bimestre',pm);
+}
+const enviando=new Set();
+async function enviar(i){
+  if(enviando.has(i.id)||rec?.id===i.id)return;
+  enviando.add(i.id);
+  try{
+    const ps=await partes(i.id);if(!ps.length)return;
+    const blob=new Blob(ps.map(p=>p.blob),{type:i.mime});
+    const ini=await json(UP+'?uploadType=resumable','POST',{name:i.arquivo,parents:[await destino(i)]});
+    const f=await (await api(ini.headers.get('Location'),{method:'PUT',body:blob})).json();
+    await limpar(i.id);await atualizarLocais();
+    salvar({...D[i.id],drive:f.id});
+  }finally{enviando.delete(i.id)}
+}
+let sincronizando=false,repetir=false,timer;
+const agendar=()=>{clearTimeout(timer);if(logado())timer=setTimeout(()=>sync().catch(e=>msg('Falha: '+e.message)),2500)};
+async function sync(){
+  if(sincronizando){repetir=true;return}
+  sincronizando=true;
+  try{
+    msg('Sincronizando…');
+    const achados=await buscar('dados');let remoto={};
+    for(const f of achados){
+      const r=await (await api(`${API}/${f.id}?alt=media`)).json().catch(()=>({}));
+      for(const [k,v] of Object.entries(r))if(!remoto[k]||v.u>remoto[k].u)remoto[k]=v;
+    }
+    for(const [k,v] of Object.entries(remoto))if(!D[k]||v.u>D[k].u)D[k]=v;
+    await persistir();
+    await atualizarLocais();
+    for(const i of vivos('item'))if(!i.drive&&locais.has(i.id))await enviar(i);
+    if(Object.keys(D).some(k=>!remoto[k]||D[k].u!==remoto[k].u)){
+      let id=achados[0]?.id;
+      id??=(await (await json(API,'POST',{name:'dados.json',parents:[await raiz()],appProperties:{k:'dados'}})).json()).id;
+      const ini=await api(`${UP}/${id}?uploadType=resumable`,{method:'PATCH'});
+      await api(ini.headers.get('Location'),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(D)});
+    }
+    clearTimeout(timer);
+    msg('Sincronizado às '+new Date().toLocaleTimeString('pt-BR').slice(0,5));
+    if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render();
+  }finally{sincronizando=false;if(repetir){repetir=false;agendar()}}
+}
+
+/* ---------- transcrição e resumo (API do Gemini) ---------- */
+const GEM='https://generativelanguage.googleapis.com', MODELO='gemini-3.8-flash';
+const chave=()=>ler('gemini',''), processando=new Map();
+async function gem(url,op={}){
+  const r=await fetch(url,{...op,headers:{'x-goog-api-key':chave(),...op.headers}});
+  if(!r.ok)throw Error((await r.json().catch(()=>null))?.error?.message||'Gemini respondeu '+r.status);
+  return r;
+}
+async function gerar(parts){
+  const j=await (await gem(`${GEM}/v1beta/models/${ler('modelo','')||MODELO}:generateContent`,{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({contents:[{parts}]})})).json();
+  const c=j.candidates?.[0], texto=(c?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||'').join('').trim();
+  if(!texto)throw Error('o Gemini não devolveu texto');
+  return texto+(c.finishReason==='STOP'?'':'\n\n[ATENÇÃO: texto incompleto]');
+}
+async function audioDe(i){
+  const ps=await partes(i.id);
+  if(ps.length)return new Blob(ps.map(p=>p.blob),{type:i.mime});
+  if(!i.drive)throw Error('o áudio está no outro aparelho');
+  await entrar();
+  return (await api(`${API}/${i.drive}?alt=media`)).blob();
+}
+async function transcrever(i){
+  const blob=await audioDe(i), mime=i.mime==='audio/mp4'?'audio/m4a':i.mime;
+  const ini=await gem(GEM+'/upload/v1beta/files',{method:'POST',headers:{'X-Goog-Upload-Protocol':'resumable','X-Goog-Upload-Command':'start',
+    'X-Goog-Upload-Header-Content-Length':String(blob.size),'X-Goog-Upload-Header-Content-Type':mime,'Content-Type':'application/json'},
+    body:JSON.stringify({file:{display_name:i.id}})});
+  let f=(await (await fetch(ini.headers.get('X-Goog-Upload-URL'),{method:'POST',headers:{'X-Goog-Upload-Offset':'0','X-Goog-Upload-Command':'upload, finalize'},body:blob})).json()).file;
+  for(let n=0;f.state==='PROCESSING'&&n<120;n++){await new Promise(r=>setTimeout(r,5000));f=await (await gem(`${GEM}/v1beta/${f.name}`)).json()}
+  if(f.state==='FAILED'||f.state==='PROCESSING')throw Error('o Gemini não conseguiu ler o áudio');
+  try{return await gerar([{file_data:{mime_type:mime,file_uri:f.uri}},
+    {text:'Transcreva esta aula de medicina em português do Brasil, na íntegra, em parágrafos. Não resuma nem acrescente conteúdo. Marque [inaudível] onde não for possível entender.'}])}
+  finally{gem(`${GEM}/v1beta/${f.name}`,{method:'DELETE'}).catch(()=>{})}
+}
+async function processar(id){
+  if(processando.has(id))return;
+  if(!chave())throw Error('configure a chave do Gemini em ⚙');
+  const etapa=t=>{processando.set(id,t);msg(t);if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()};
+  try{
+    if(!D[id].transcricao){etapa('Transcrevendo a aula…');const t=await transcrever(D[id]);salvar({...D[id],transcricao:t})}
+    etapa('Gerando o resumo…');
+    const resumo=await gerar([{text:`Faça um resumo de estudo, em português, da aula de ${nomeMat(D[id].materia)} abaixo. Use só o que está na transcrição. Escreva em texto simples, sem Markdown, com títulos curtos e tópicos iniciados por "•". No fim, liste em "Conferir" os trechos duvidosos ou que pareçam errados.\n\n${D[id].transcricao}`}]);
+    salvar({...D[id],resumo});msg('Resumo pronto.');
+  }finally{processando.delete(id);if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()}
+}
+
+/* ---------- gravação ---------- */
+let rec=null,relogio,trava,iniciando=false;
+const travarTela=async()=>{try{trava=await navigator.wakeLock.request('screen')}catch{}};
+document.addEventListener('visibilitychange',()=>{if(rec&&document.visibilityState==='visible')travarTela()});
+addEventListener('beforeunload',e=>{if(rec||processando.size)e.preventDefault()});
+async function gravar(materia,bim){
+  if(rec||iniciando)return;
+  const tema=prompt('Tema da aula:');if(tema===null)return;
+  iniciando=true;
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    const t=['audio/webm;codecs=opus','audio/mp4'].find(x=>MediaRecorder.isTypeSupported(x));
+    const r=new MediaRecorder(stream,{mimeType:t,audioBitsPerSecond:48000});
+    const mime=(t||r.mimeType).split(';')[0], nome=tema.trim()||'Aula';
+    const i={id:novoId(),tipo:'item',classe:'aula',materia,bim,nome,mime,data:dia(),arquivo:`${dia()} ${nome}.${mime==='audio/mp4'?'m4a':'webm'}`};
+    salvar(i);
+    let fila=Promise.resolve();
+    r.ondataavailable=e=>{if(e.data.size)fila=fila.then(()=>guardar(i.id,e.data)).catch(()=>msg('Erro ao salvar: verifique o espaço livre.'))};
+    r.onstop=async()=>{
+      clearInterval(relogio);stream.getTracks().forEach(x=>x.stop());trava?.release();$('#barra').hidden=true;
+      await fila;rec=null;await atualizarLocais();render();
+      msg('Enviando a aula ao Drive…');
+      try{await (r.login||Promise.resolve());await enviar(D[i.id]);await sync();msg('Aula salva no Drive.')}
+      catch(e){msg('Aula guardada neste aparelho. Envio falhou: '+e.message)}
+      render();
+      if(chave())try{await processar(i.id)}catch(e){msg('Transcrição não concluída: '+e.message)}
+    };
+    r.start(5000);r.id=i.id;rec=r;travarTela();
+    const t0=Date.now(),tick=()=>$('#tempo').textContent='● '+D[i.id].nome+' · '+new Date(Date.now()-t0).toISOString().slice(11,19);
+    tick();relogio=setInterval(tick,500);$('#barra').hidden=false;
+  }catch(e){msg('Não foi possível gravar: '+e.message)}
+  finally{iniciando=false}
+}
+
+/* ---------- telas ---------- */
+const pct=itens=>{const a=itens.filter(i=>i.classe==='aula');return {total:a.length,ok:a.filter(i=>i.estudada).length,p:a.length?Math.round(100*a.filter(i=>i.estudada).length/a.length):0}};
+const barra=p=>`<div class="barra"><i style="width:${p}%"></i></div>`;
+const card=(href,icone,nome,sub,extra='')=>`<a class="pasta" href="${href}"><b>${icone}</b>${esc(nome)}<small>${esc(sub)}</small>${extra}</a>`;
+const caminho=(...p)=>`<nav><a href="#/">Início</a>${p.map(([n,h])=>` / <a href="${h}">${esc(n)}</a>`).join('')}</nav>`;
+const botao=(a,txt,dados='',cls='')=>`<button class="${cls}" data-a="${a}" ${dados}>${txt}</button>`;
+const nomeMat=m=>D[m]?.nome??'';
+
+function inicio(){
+  const rev=pendentesRev(),hoje=rev.filter(x=>x.r.data<=dia()),prox=rev.filter(x=>x.r.data>dia()).slice(0,5);
+  const aulas=pct(vivos('item')), cards=cardsHoje().length;
+  const feitos=new Set(todos('log').map(l=>l.data));let seq=0;for(let n=feitos.has(dia())?0:-1;feitos.has(dia(n));n--)seq++;
+  const porMat=todos('materia').map(m=>({m,s:pct(itensDe(m.id))})).filter(x=>x.s.total);
+  const resumos=vivos('item').filter(i=>i.classe==='aula').sort((a,b)=>b.id.localeCompare(a.id)).slice(0,6);
+  const linhaResumo=i=>`<div class="linha"><span><a href="#/aula/${i.id}">${esc(i.nome)}</a><small>${dataBR(i.data)} · ${esc(nomeMat(i.materia))}</small><small>${esc(processando.get(i.id)||(i.resumo?i.resumo.slice(0,160)+(i.resumo.length>160?'…':''):'sem resumo ainda'))}</small></span></div>`;
+  const linhaRev=x=>`<div class="linha"><span><a href="#/aula/${x.i.id}">${esc(x.i.nome)}</a><small>${esc(nomeMat(x.i.materia))} · revisão ${x.n+1} · ${dataBR(x.r.data)}${x.r.data<dia()?' · atrasada':''}</small></span>${x.r.data<=dia()?botao('revisar','Feita',`data-id="${x.i.id}" data-n="${x.n}"`):''}</div>`;
+  return `<h1>Minhas pastas</h1><div class="grade">${todos('ano').sort((a,b)=>a.ordem-b.ordem).map(a=>card('#/ano/'+a.id,'📁',a.nome,materias(a.id).length+' matérias')).join('')}</div>
+  <div class="acoes">${botao('novoAno','+ Ano')}</div>
+  ${resumos.length?'<h2>Últimas aulas e resumos</h2>'+resumos.map(linhaResumo).join(''):''}
+  <h2>Meu progresso</h2><div class="nums">
+    <div class="caixa"><strong>${aulas.ok}/${aulas.total}</strong>aulas estudadas${barra(aulas.p)}</div>
+    <div class="caixa"><strong>${hoje.length}</strong>revisões para hoje</div>
+    <div class="caixa"><strong>${cards}</strong>flashcards para hoje</div>
+    <div class="caixa"><strong>${seq}</strong>dias seguidos estudando</div></div>
+  <div class="acoes"><a class="btn pri" href="#/flash">Flashcards</a></div>
+  <h2>Revisões de hoje</h2>${hoje.map(linhaRev).join('')||'<small>Nada pendente.</small>'}
+  ${prox.length?'<h2>Próximas</h2>'+prox.map(linhaRev).join(''):''}
+  ${porMat.length?'<h2>Por matéria</h2>'+porMat.map(x=>`<div class="caixa" style="margin-bottom:8px">${esc(x.m.nome)}<small>${x.s.ok} de ${x.s.total} aulas</small>${barra(x.s.p)}</div>`).join(''):''}`;
+}
+function telaAno(id){
+  const a=D[id];
+  return caminho()+`<h1>${esc(a.nome)}</h1><div class="grade">${materias(id).map(m=>{const s=pct(itensDe(m.id));return card('#/materia/'+m.id,'📘',m.nome,s.ok+' de '+s.total+' aulas',barra(s.p))}).join('')}</div>
+  <div class="acoes">${botao('novaMateria','+ Matéria',`data-id="${id}"`,'pri')}</div>`;
+}
+function telaMateria(id){
+  const m=D[id],a=D[m.pai];
+  return caminho([a.nome,'#/ano/'+a.id])+`<h1>${esc(m.nome)}</h1><div class="grade">${[1,2,3,4].map(b=>card(`#/bim/${id}/${b}`,'📂',b+'º bimestre',itensDe(id).filter(i=>i.bim===b).length+' itens')).join('')}</div>
+  <div class="acoes"><a class="btn" href="#/flash/${id}">Flashcards da matéria</a>${botao('renomear','Renomear',`data-id="${id}"`)}${botao('apagar','Apagar matéria',`data-id="${id}"`,'perigo')}</div>`;
+}
+const situacao=i=>i.drive?'no Drive':locais.has(i.id)?'aguardando envio neste aparelho':rec?.id===i.id?'gravando':'ainda não enviado pelo outro aparelho';
+function telaBim(id,b){
+  const m=D[id],a=D[m.pai];
+  const lista=itensDe(id).filter(i=>i.bim===+b).sort((x,y)=>y.data.localeCompare(x.data));
+  return caminho([a.nome,'#/ano/'+a.id],[m.nome,'#/materia/'+id])+`<h1>${esc(m.nome)} · ${+b}º bimestre</h1>
+  <div class="acoes">${botao('gravar','● Gravar aula',`data-id="${id}" data-n="${+b}"`,'pri')}${botao('subir','Enviar arquivo',`data-id="${id}" data-n="${+b}"`)}</div>
+  ${lista.map(i=>`<div class="linha"><span>${i.classe==='aula'?'🎙️':'📄'} <a href="#/aula/${i.id}">${esc(i.nome)}</a><small>${dataBR(i.data)} · ${situacao(i)}${i.estudada?' · estudada ✓':''}</small></span></div>`).join('')||'<small>Pasta vazia.</small>'}`;
+}
+function telaAula(id){
+  const i=D[id],m=D[i.materia],a=D[m.pai];
+  const campo=(k,rotulo)=>`<label>${rotulo}<textarea data-campo="${k}" data-id="${id}">${esc(i[k])}</textarea></label>`;
+  return caminho([a.nome,'#/ano/'+a.id],[m.nome,'#/materia/'+m.id],[i.bim+'º bimestre',`#/bim/${m.id}/${i.bim}`])+`<h1>${esc(i.nome)}</h1><small>${dataBR(i.data)} · ${situacao(i)}</small>
+  <div class="acoes">${i.drive?`<a class="btn pri" target="_blank" rel="noopener" href="https://drive.google.com/file/d/${encodeURIComponent(i.drive)}/view">Abrir no Drive</a>`:''}
+  ${!i.drive&&locais.has(id)?botao('enviar','Enviar ao Drive',`data-id="${id}"`,'pri')+botao('baixar','Baixar cópia',`data-id="${id}"`):''}
+  ${i.classe==='aula'&&!i.estudada?botao('estudei','Marcar como estudada',`data-id="${id}"`):''}
+  ${i.classe==='aula'&&!processando.has(id)&&(i.drive||locais.has(id))?botao('processar',i.resumo?'Refazer resumo':'Transcrever e resumir',`data-id="${id}"`):''}
+  ${botao('renomear','Renomear',`data-id="${id}"`)}${botao('apagar','Apagar',`data-id="${id}"`,'perigo')}</div>${processando.has(id)?'<p>'+esc(processando.get(id))+'</p>':''}
+  ${(i.revisoes||[]).length?'<small>Revisões: '+i.revisoes.map(r=>dataBR(r.data)+(r.feita?' ✓':'')).join(' · ')+'</small>':''}
+  ${campo('notas','Minhas anotações')}${campo('transcricao','Transcrição')}
+  <div class="acoes">${botao('pedido','Copiar pedido de resumo e flashcards',`data-id="${id}"`)}</div>${campo('resumo','Resumo')}`;
+}
+let virado=false;
+function telaFlash(m){
+  const fila=cardsHoje(m).sort((a,b)=>a.prox.localeCompare(b.prox)||a.id.localeCompare(b.id)),c=fila[0];
+  const mats=todos('materia').sort((a,b)=>a.nome.localeCompare(b.nome));
+  const lista=vivos('card').filter(x=>!m||x.materia===m);
+  return caminho(...(m?[[nomeMat(m),'#/materia/'+m]]:[]))+`<h1>Flashcards</h1><small>${fila.length} para hoje · ${lista.length} no total</small>
+  ${c?`<div class="caixa flash"><small>${esc(nomeMat(c.materia))}</small>${esc(c.frente)}${virado?'<hr>'+esc(c.verso):''}</div><div class="acoes">${virado?
+    botao('nota','Errei',`data-id="${c.id}" data-n="0"`)+botao('nota','Difícil',`data-id="${c.id}" data-n="1"`)+botao('nota','Fácil',`data-id="${c.id}" data-n="2"`,'pri'):botao('virar','Mostrar resposta','','pri')}</div>`:'<p>Nenhum card para revisar agora.</p>'}
+  <h2>Criar cards</h2><label>Matéria<br><select id="fm">${mats.map(x=>`<option value="${x.id}" ${x.id===m?'selected':''}>${esc(x.nome)} (${esc(D[x.pai]?.nome)})</option>`).join('')}</select></label>
+  <label>Um por linha: pergunta ; resposta<textarea id="fc"></textarea></label>${botao('criar','Adicionar','','pri')}
+  ${lista.length?'<h2>Todos</h2>'+lista.map(x=>`<div class="linha"><span>${esc(x.frente)}<small>${esc(x.verso)}</small></span>${botao('apagar','Apagar',`data-id="${x.id}"`,'perigo')}</div>`).join(''):''}`;
+}
+const telaConfig=()=>caminho()+`<h1>Configuração</h1><label>ID do cliente OAuth do Google<input id="cid" value="${esc(clientId())}"></label>
+  <label>Chave da API do Gemini (fica só neste aparelho)<input id="gemini" type="password" autocomplete="off" value="${esc(chave())}"></label>
+  <label>Modelo<input id="modelo" value="${esc(ler('modelo','')||MODELO)}"></label>`;
+
+function render(){
+  const [,t,x,y]=location.hash.split('/');
+  const ok=id=>D[id]&&!D[id].del;
+  const telas={ano:()=>ok(x)&&telaAno(x),materia:()=>ok(x)&&telaMateria(x),bim:()=>ok(x)&&telaBim(x,y),aula:()=>ok(x)&&ok(D[x].materia)&&telaAula(x),flash:()=>telaFlash(x),config:telaConfig};
+  $('#app').innerHTML=(telas[t]&&telas[t]())||inicio();
+}
+addEventListener('hashchange',()=>{virado=false;render();scrollTo(0,0)});
+
+/* ---------- ações ---------- */
+const registrar=()=>{const id='log-'+dia();if(!D[id])salvar({id,tipo:'log',data:dia()})};
+let alvoArquivo;
+const acoes={
+  async sync(){await entrar();await sync()},
+  parar(){if(!rec||rec.state==='inactive')return;rec.login=entrar();rec.login.catch(()=>{});rec.stop()},
+  novoAno(){const n=prompt('Nome da pasta:',(todos('ano').length+1)+'º ano');if(n?.trim())salvar({id:novoId(),tipo:'ano',nome:n.trim(),ordem:todos('ano').length+1})},
+  novaMateria(id){const n=prompt('Nome da matéria:');if(n?.trim())salvar({id:novoId(),tipo:'materia',pai:id,nome:n.trim()})},
+  renomear(id){const n=prompt('Novo nome:',D[id].nome);if(n?.trim())salvar({...D[id],nome:n.trim()})},
+  apagar(id){const r=D[id];if(!confirm('Apagar do site? Arquivos já enviados continuam no Drive.'))return;salvar({...r,del:true});
+    if(r.tipo==='item')limpar(id);if(r.tipo!=='card')history.back()},
+  gravar(id,n){entrar().catch(e=>msg('Gravando sem Drive: '+e.message));gravar(id,+n)},
+  subir(id,n){entrar().catch(e=>msg(e.message));alvoArquivo={materia:id,bim:+n};$('#arquivo').click()},
+  async enviar(id){await entrar();msg('Enviando…');await enviar(D[id]);await sync()},
+  async baixar(id){const l=document.createElement('a');l.href=URL.createObjectURL(new Blob((await partes(id)).map(p=>p.blob),{type:D[id].mime}));l.download=D[id].arquivo;l.click()},
+  estudei(id){salvar({...D[id],estudada:true,revisoes:[3,7,14,30].map(n=>({data:dia(n),feita:false}))});registrar()},
+  revisar(id,n){const r=D[id].revisoes.map((x,k)=>k===+n?{...x,feita:true}:x);salvar({...D[id],revisoes:r});registrar()},
+  virar(){virado=true},
+  nota(id,n){const c=D[id];const int=+n===0?0:+n===1?Math.max(1,Math.round((c.int||0)*1.2)):Math.max(3,Math.round((c.int||0)*2.5));
+    salvar({...c,int,prox:dia(int||1)});virado=false;registrar()},
+  criar(){const materia=$('#fm').value;let n=0;
+    for(const l of $('#fc').value.split('\n')){const [f,...v]=l.split(';');if(f.trim()&&v.join(';').trim()){salvar({id:novoId(),tipo:'card',materia,frente:f.trim(),verso:v.join(';').trim(),prox:dia(),int:0});n++}}
+    msg(n?n+' card(s) criado(s).':'Use o formato: pergunta ; resposta')},
+  processar(id){processar(id).catch(e=>msg('Falha: '+e.message))},
+  async pedido(id){const i=D[id];await navigator.clipboard.writeText(`Faça um resumo organizado desta aula de ${nomeMat(i.materia)} ("${i.nome}") e depois 10 flashcards, um por linha, no formato "pergunta ; resposta". Use só o conteúdo abaixo e aponte trechos que pareçam errados ou confusos.\n\n${i.transcricao||i.notas||''}`);msg('Pedido copiado.')}
+};
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('[data-a]');if(!b)return;
+  try{await acoes[b.dataset.a](b.dataset.id,b.dataset.n);if(b.dataset.a!=='pedido')render()}catch(err){msg('Falha: '+err.message)}
+});
+document.addEventListener('input',e=>{
+  const t=e.target;
+  if(t.dataset.campo)salvar({...D[t.dataset.id],[t.dataset.campo]:t.value});
+  if(['cid','gemini','modelo'].includes(t.id))gravarLocal(t.id,t.value.trim());
+});
+$('#arquivo').onchange=async e=>{
+  const files=[...e.target.files];e.target.value='';
+  try{
+    for(const f of files){
+      const i={id:novoId(),tipo:'item',classe:'arquivo',...alvoArquivo,nome:f.name,arquivo:f.name,mime:f.type||'application/octet-stream',data:dia()};
+      await guardar(i.id,f);salvar(i);
+    }
+    await atualizarLocais();render();
+    await entrar();msg('Enviando…');await sync();
+  }catch(err){msg('Arquivo guardado neste aparelho. Envio falhou: '+err.message)}
+  render();
+};
+(async()=>{
+  try{D=await dados('readonly',s=>s.get('central'))||ler('central',{});semear();await persistir();await atualizarLocais()}
+  catch{semear();msg('Este navegador não permite guardar gravações. Não use aba anônima.')}
+  render();
+})();
+</script>
+</body>
+</html>
