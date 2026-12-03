@@ -89,9 +89,14 @@ function semear(){
   ['Imunologia','Fisiologia','Farmacologia','Microbiologia','Patologia','Parasitologia','Bioética','Saúde Coletiva','Bioestatística','METEP','Habilidades Clínicas']
     .forEach((nome,i)=>poe({id:'m2-'+i,tipo:'materia',pai:'ano2',nome}));
 }
-const DEGRAUS=[7,14,30,60,180];
+const DEGRAUS=[1,7,14,30,60,180];
 const somar=(data,n)=>{const d=new Date(data+'T12:00');d.setDate(d.getDate()+n);return d.toLocaleDateString('sv')};
 const agendaRev=base=>DEGRAUS.map(n=>({data:somar(base,n),feita:false}));
+/* aulas recentes, criadas antes da revisão de 1 dia, ganham essa revisão */
+function incluirDiaSeguinte(){
+  for(const i of Object.values(D))if(i.tipo==='item'&&!i.del&&i.revisoes?.length===5&&!i.revisoes.some(r=>r.feita)&&somar(i.data,1)>=dia())
+    salvar({...i,revisoes:[{data:somar(i.data,1),feita:false},...i.revisoes]});
+}
 const todos=(tipo,f=()=>true)=>Object.values(D).filter(r=>r.tipo===tipo&&!r.del&&!r.fora&&f(r));
 function salvar(r){r.u=Date.now();D[r.id]=r;persistir();agendar()}
 const materias=ano=>todos('materia',m=>m.pai===ano).sort((a,b)=>a.nome.localeCompare(b.nome));
@@ -339,6 +344,7 @@ async function sync(completo){
       for(const [k,v] of Object.entries(r))if(!remoto[k]||v.u>remoto[k].u)remoto[k]=v;
     }
     for(const [k,v] of Object.entries(remoto))if(!D[k]||v.u>D[k].u)D[k]=v;
+    incluirDiaSeguinte();
     await persistir();
     await atualizarLocais();
     if(completo){
@@ -575,7 +581,7 @@ async function processar(id,refazer,blob){
   const etapa=t=>{parar(id);processando.set(id,t);msg(t);if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()};
   try{
     if(!D[id].transcricao){
-      if(usaGemini()){etapa('Preparando os termos dos slides…');await atualizarLocais();await lerTermos(D[id].materia,D[id].bim)}
+      if(usaGemini()){etapa('Preparando os termos dos slides…');await atualizarLocais();await lerTermos(D[id].materia,D[id].bim,true,1)}
       etapa('Transcrevendo a aula…');usadas.clear();const t=await transcrever(D[id],blob);salvar({...D[id],transcricao:t,transcritor:[...usadas].join(' e ')})}
     if(refazer||!D[id].resumo){
     etapa('Gerando o resumo…');
@@ -649,7 +655,7 @@ async function paginas(url){
 }
 function marcarRevisao(id,n){
   const i=D[id];if(!i.revisoes?.[n]||i.revisoes[n].feita)return;
-  const revisoes=i.revisoes.map((r,k)=>k===n?{...r,feita:true,feitaEm:dia()}:k===n+1?{...r,data:dia(DEGRAUS[k]??r.data)}:r);
+  const revisoes=i.revisoes.map((r,k)=>k===n?{...r,feita:true,feitaEm:dia()}:k===n+1?{...r,data:dia(DEGRAUS[k+DEGRAUS.length-i.revisoes.length])}:r);
   salvar({...i,revisoes,estudada:true});registrar();
 }
 async function tarefas(){
@@ -904,14 +910,14 @@ const semRepetir=l=>{const v=new Set();return l.filter(x=>{const k=simples(x);if
 const TERMOS_DESDE='2026-12-03'; /* o que veio antes, importado do Drive, só é lido pelo botão */
 const slidesSemTermos=(materia,bim,tudo)=>slidesDe({materia,bim}).filter(x=>(tudo||!x.importado||x.data>=TERMOS_DESDE)&&!(D[materia]?.slidesTermos||[]).includes(x.id)&&(locais.has(x.id)||(x.drive&&logado())));
 const lendoTermos=new Map();
-function lerTermos(materia,bim,tudo){
+function lerTermos(materia,bim,tudo,lotes=99){
   const k=materia+'-'+bim;
   if(lendoTermos.has(k))return lendoTermos.get(k);
-  if(!D[materia]||!usaGemini()||!geminiLivre()||(!tudo&&(falhasSlide[k]||0)>=3))return Promise.resolve(0);
+  if(!D[materia]||!usaGemini()||!geminiLivre()||(falhasSlide[k]||0)>=3)return Promise.resolve(0);
   const tarefa=(async()=>{
     let total=0;
     try{
-      for(let novos;(novos=slidesSemTermos(materia,bim,tudo).slice(0,4)).length;){
+      for(let novos,n=0;n<lotes&&(novos=slidesSemTermos(materia,bim,tudo).slice(0,4)).length;n++){
         msg(`Lendo os slides de ${nomeMat(materia)} para atualizar os termos…`);
         const anexos=[];for(const x of novos)anexos.push(await anexarSlide(x.id));
         const j=JSON.parse(await gerar([...anexos,{text:`Os anexos são slides de ${nomeMat(materia)}, de um curso de medicina. Liste até 40 termos que uma transcrição automática de áudio teria dificuldade de escrever: nomes de fármacos, microrganismos, doenças, enzimas, estruturas, epônimos e siglas. Só termos que aparecem nos slides, escritos como neles, sem explicações e sem nomes de pessoas da turma ou de pacientes. Dos mais difíceis para os mais fáceis. Responda só em JSON: {"termos":["..."]}`}],{responseMimeType:'application/json'}));
@@ -933,12 +939,14 @@ async function conferirTermos(){
   const alvos=new Map(vivos('item').filter(x=>cat(x)==='s'&&D[x.materia]&&!D[x.materia].del).map(x=>[x.materia+'-'+x.bim,x]));
   for(const x of alvos.values())await lerTermos(x.materia,x.bim);
 }
-function blocoTermos(materia,b){
-  const temSlide=slidesDe({materia,bim:b}).length;
-  return `<label>Termos difíceis do ${b}º bimestre (os slides preenchem sozinhos)<textarea data-campo="termos${b}" data-id="${materia}">${esc(D[materia]['termos'+b])}</textarea></label>`+(temSlide?`<div class="acoes">${botao('lerTermos','Ler os slides deste bimestre',`data-id="${materia}" data-n="${b}"`)}</div>`:'');
+/* só informa o andamento; os termos são guardados e usados sem o usuário precisar mexer */
+function statusSlides(materia,bim){
+  const l=slidesDe({materia,bim}), lidos=l.filter(x=>(D[materia].slidesTermos||[]).includes(x.id)).length;
+  const outros=itensDe(materia).filter(x=>x.bim===bim&&cat(x)==='s'&&!l.some(y=>y.id===x.id)).length;
+  return (l.length?`<p><small>Slides lidos para melhorar a transcrição: ${lidos} de ${l.length}</small></p>`:'')+(outros?`<p><small>${outros} slide(s) em PowerPoint não são lidos; salve em PDF.</small></p>`:'');
 }
-/* ordem de prioridade para a transcrição: os seus, depois os do bimestre */
-const termosDe=i=>semRepetir([...emLista(D[i.materia]?.termos),...emLista(D[i.materia]?.['termos'+i.bim])]);
+/* dica para a transcrição: termos dos slides do bimestre, os mais novos primeiro */
+const termosDe=i=>emLista(D[i.materia]?.['termos'+i.bim]);
 /* automático: aulas já resumidas cujo slide chegou depois */
 async function conferirSlides(){
   if(!usaGemini())return;
@@ -992,8 +1000,7 @@ function telaAno(id){
 function telaMateria(id){
   const m=D[id],a=D[m.pai];
   return caminho([a.nome,'#/ano/'+a.id])+`<h1>${esc(m.nome)}</h1><div class="grade">${[1,2,3,4].map(b=>card(`#/bim/${id}/${b}`,'📂',b+'º bimestre',itensDe(id).filter(i=>i.bim===b).length+' itens')).join('')}</div>
-  <div class="acoes"><a class="btn" href="#/flash/${id}">Flashcards da matéria</a>${botao('renomear','Renomear',`data-id="${id}"`)}${botao('apagar','Apagar matéria',`data-id="${id}"`,'perigo')}</div>
-  <label>Termos difíceis da matéria, separados por vírgula (ajudam a transcrição)<textarea data-campo="termos" data-id="${id}">${esc(m.termos)}</textarea></label>${[1,2,3,4].filter(b=>m['termos'+b]||slidesDe({materia:id,bim:b}).length).map(b=>blocoTermos(id,b)).join('')}`;
+  <div class="acoes"><a class="btn" href="#/flash/${id}">Flashcards da matéria</a>${botao('renomear','Renomear',`data-id="${id}"`)}${botao('apagar','Apagar matéria',`data-id="${id}"`,'perigo')}</div>`;
 }
 const situacao=i=>i.drive?'no Drive':locais.has(i.id)?'aguardando envio neste aparelho':rec?.id===i.id?'gravando':'ainda não enviado pelo outro aparelho';
 const linhaItem=i=>`<div class="linha"><span>${i.classe==='aula'?'🎙️':'📄'} <a href="#/aula/${i.id}">${esc(i.nome)}</a><small>${dataBR(i.data)} · ${situacao(i)}${i.estudada?' · estudada ✓':''}</small></span></div>`;
@@ -1008,7 +1015,7 @@ function telaBim(id,b,c){
     /* 1º e 2º anos: tudo junto na pasta do bimestre */
     return caminho(...trilha)+`<h1>${esc(m.nome)} · ${+b}º bimestre</h1>
       <div class="acoes">${gravarB}${enviarB('Enviar arquivo')}${abrirGeral}${aulas.some(faltaNoGeral)?botao('atualizarResumo','Salvar no resumo do bimestre',`data-id="${id}" data-n="${+b}"`):''}</div>
-      ${todosB.map(linhaItem).join('')||'<small>Pasta vazia.</small>'}${blocoTermos(id,+b)}`;
+      ${todosB.map(linhaItem).join('')||'<small>Pasta vazia.</small>'}${statusSlides(id,+b)}`;
   }
   if(!SUB[c]){
     const soltos=todosB.filter(i=>!cat(i)), n=k=>todosB.filter(i=>cat(i)===k).length;
@@ -1021,7 +1028,7 @@ function telaBim(id,b,c){
   if(c==='r')corpo=`<div class="acoes">${abrirGeral}${aulas.some(faltaNoGeral)?botao('atualizarResumo','Salvar no resumo do bimestre',`data-id="${id}" data-n="${+b}"`):''}${enviarB('Enviar resumo meu')}</div>
     ${aulas.length?'<h2>Aulas que estão no resumo</h2>'+aulas.map(i=>`<div class="linha"><span><a href="#/aula/${i.id}">${esc(i.nome)}</a><small>${dataBR(i.data)}${faltaNoGeral(i)?' · ainda não está no arquivo':''}</small></span></div>`).join(''):'<small>Nenhuma aula resumida ainda.</small>'}
     ${lista.length?'<h2>Seus arquivos de resumo</h2>'+lista.map(linhaItem).join(''):''}`;
-  else corpo=`<div class="acoes">${c==='g'?gravarB+enviarB('Enviar áudio'):enviarB('Enviar slide (PDF)')}</div>${lista.map(linhaItem).join('')||'<small>Pasta vazia.</small>'}${c==='s'?blocoTermos(id,+b):''}`;
+  else corpo=`<div class="acoes">${c==='g'?gravarB+enviarB('Enviar áudio'):enviarB('Enviar slide (PDF)')}</div>${lista.map(linhaItem).join('')||'<small>Pasta vazia.</small>'}${c==='s'?statusSlides(id,+b):''}`;
   return caminho(...trilha,[`${+b}º bimestre`,`#/bim/${id}/${+b}`])+`<h1>${SUB[c]}</h1>`+corpo;
 }
 /* mostra o Markdown do resumo; tudo é escapado antes */
@@ -1162,12 +1169,6 @@ const acoes={
     for(const l of $('#fc').value.split('\n')){const [f,...v]=l.split(';');if(f.trim()&&v.join(';').trim()){salvar({id:novoId(),tipo:'card',materia,frente:f.trim(),verso:v.join(';').trim(),prox:dia(),int:0});n++}}
     msg(n?n+' card(s) criado(s).':'Use o formato: pergunta ; resposta')},
   tentar(){gravarLocal('pausas',{});retomar()},
-  async lerTermos(id,n){
-    if(!usaGemini())throw Error('ler slides precisa do Gemini (chave e opção de IA em ⚙)');
-    if(!geminiLivre())throw Error('o Gemini está no limite; tente mais tarde');
-    await atualizarLocais();
-    if(!slidesSemTermos(id,+n,true).length){msg('Os slides deste bimestre já foram lidos (só PDF ou Apresentações Google, e do Drive só depois de sincronizar).');return}
-    await lerTermos(id,+n,true)},
   retranscrever(id){
     if(!confirm('Transcrever o áudio outra vez? Resumo, flashcards e questões desta aula serão refeitos. No arquivo do bimestre a versão nova entra no final, sem apagar a antiga.'))return;
     try{localStorage.removeItem('parc-'+id);localStorage.removeItem('resg-'+id);Object.keys(localStorage).filter(k=>k.startsWith('groq-'+id+'-')).forEach(k=>localStorage.removeItem(k))}catch{}
@@ -1214,11 +1215,11 @@ $('#arquivo').onchange=async e=>{
     }
     await atualizarLocais();render();
     await entrar();msg('Enviando…');await sync();setTimeout(retomar);
-  }catch(err){msg('Arquivo guardado neste aparelho. Envio falhou: '+err.message)}
+  }catch(err){msg('Arquivo guardado neste aparelho. Envio falhou: '+err.message);setTimeout(retomar)}
   render();
 };
 (async()=>{
-  try{D=await dados('readonly',s=>s.get('central'))||ler('central',{});semear();await persistir();await atualizarLocais()}
+  try{D=await dados('readonly',s=>s.get('central'))||ler('central',{});semear();incluirDiaSeguinte();await persistir();await atualizarLocais()}
   catch{semear();msg('Este navegador não permite guardar gravações. Não use aba anônima.')}
   render();
   navigator.storage?.persist?.().catch(()=>{});
