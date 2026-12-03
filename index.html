@@ -77,9 +77,18 @@ function salvar(r){r.u=Date.now();D[r.id]=r;persistir();agendar()}
 const materias=ano=>todos('materia',m=>m.pai===ano).sort((a,b)=>a.nome.localeCompare(b.nome));
 const itensDe=m=>todos('item',i=>i.materia===m);
 const vivos=tipo=>todos(tipo,r=>D[r.materia]&&!D[r.materia].del&&!(r.aula&&(D[r.aula]?.del||D[r.aula]?.fora)));
-const daAula=(tipo,id)=>vivos(tipo).filter(r=>r.aula===id).sort((a,b)=>a.n-b.n);
+const daAula=(tipo,id)=>vivos(tipo).filter(r=>r.aula===id&&!r.extra).sort((a,b)=>a.n-b.n);
 const pendentesRev=()=>vivos('item').flatMap(i=>(i.revisoes||[]).map((r,n)=>({i,r,n}))).filter(x=>!x.r.feita).sort((a,b)=>a.r.data.localeCompare(b.r.data));
-const cardsHoje=(m)=>vivos('card').filter(c=>c.prox<=dia()&&(!m||c.materia===m));
+const limite=(k,padrao)=>{const n=parseInt(ler(k,padrao),10);return n>=0?n:padrao};
+const mistura=t=>[...t+dia()].reduce((h,c)=>Math.imul(h^c.charCodeAt(0),16777619)>>>0,2166136261);
+const embaralhar=l=>l.sort((a,b)=>mistura(a.id)-mistura(b.id));
+const filaDoDia=(tipo,lim,filtro)=>{
+  const todosT=vivos(tipo).filter(c=>!c.extra), restam=Math.max(0,lim-todosT.filter(c=>c.feito===dia()).length);
+  return embaralhar(todosT.filter(c=>filtro(c)&&(c.prox??D[c.aula]?.data??dia())<=dia()&&!(tipo==='questao'&&c.feito===dia()))).slice(0,restam);
+};
+const cardsHoje=m=>filaDoDia('card',limite('limCards',5),c=>!m||c.materia===m);
+const questoesHoje=()=>filaDoDia('questao',limite('limQuestoes',10),()=>true);
+const errosAbertos=()=>embaralhar(vivos('questao').filter(q=>q.erro&&q.revisto!==dia()));
 
 /* ---------- arquivos aguardando envio (ficam no aparelho até o Drive confirmar) ---------- */
 const abrir=new Promise((ok,no)=>{const r=indexedDB.open('central',2);
@@ -296,9 +305,9 @@ async function groq(caminho,montar){
     msg(`Limite do Groq, continuando em ${Math.ceil(espera)} s…`);await new Promise(x=>setTimeout(x,espera*1000));
   }
 }
-async function textoGroq(prompt,json){
+async function textoGroq(prompt,json,max=2500){
   const j=await groq('/chat/completions',()=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-    model:'openai/gpt-oss-120b',messages:[{role:'user',content:prompt}],reasoning_effort:'low',max_completion_tokens:2500,...(json&&{response_format:{type:'json_object'}})})}));
+    model:'openai/gpt-oss-120b',messages:[{role:'user',content:prompt}],reasoning_effort:'low',max_completion_tokens:max,...(json&&{response_format:{type:'json_object'}})})}));
   const c=j.choices?.[0];if(!c?.message?.content)throw Error('o Groq não devolveu texto');
   return c.message.content.trim()+(c.finish_reason==='length'?'\n\n[ATENÇÃO: texto incompleto]':'');
 }
@@ -588,11 +597,104 @@ const botao=(a,txt,dados='',cls='')=>`<button class="${cls}" data-a="${a}" ${dad
 const nomeMat=m=>D[m]?.nome??'';
 
 function flashInicio(){
-  const fila=cardsHoje().sort((a,b)=>a.prox.localeCompare(b.prox)||a.id.localeCompare(b.id)),c=fila[0];
-  const topo=`<h2>Flashcards de hoje · ${fila.length}</h2>`, gerenciar='<div class="acoes"><a class="btn" href="#/flash">Criar e gerenciar cards</a></div>';
+  const fila=cardsHoje(),c=fila[0];
+  const topo=`<h2>Flashcards de hoje · ${fila.length}</h2>`, gerenciar='<div class="acoes"><a class="btn" href="#/treino/card">Gerar flashcards extras</a><a class="btn" href="#/flash">Criar e gerenciar cards</a></div>';
   if(!c)return topo+'<small>Nenhum flashcard para hoje.</small>'+gerenciar;
   return topo+`<div class="caixa flash"><small>${esc(nomeMat(c.materia))}${c.aula?' · '+esc(D[c.aula].nome):''}</small>${esc(virado?c.verso:c.frente)}</div><div class="acoes">${virado?
     botao('virar','Ver pergunta')+botao('nota','Errei',`data-id="${c.id}" data-n="0"`)+botao('nota','Difícil',`data-id="${c.id}" data-n="1"`)+botao('nota','Fácil',`data-id="${c.id}" data-n="2"`,'pri'):botao('virar','Virar','','pri')}</div>`+gerenciar;
+}
+let atualQ=null, sessao={ids:[],tipo:'',k:0}, gerando=false;
+const MOTIVOS=['Não sabia','Confundi','Li errado'];
+function questaoHTML(q,titulo){
+  const r=respostas[q.id], ja=r!==undefined;
+  return `<div class="caixa" style="margin-bottom:10px"><small>${esc(nomeMat(q.materia))}${q.motivo&&q.erro?' · errou: '+esc(q.motivo):''}</small><p>${titulo}${esc(q.enunciado)}</p>${q.alternativas.map((a,n)=>`<button style="display:block;width:100%;text-align:left;margin-top:6px" class="${ja&&n===q.correta?'pri':''}" data-a="responder" data-id="${q.id}" data-n="${n}" ${ja?'disabled':''}>${'ABCDE'[n]||n+1}) ${esc(a)}${ja&&n===r&&r!==q.correta?' ✗':''}${ja&&n===q.correta?' ✓':''}</button>`).join('')}${ja?`<small style="margin-top:8px">${esc(q.explicacao)}</small>`:''}${ja&&r!==q.correta?'<div class="acoes">'+MOTIVOS.map((m,k)=>botao('motivo',m,`data-id="${q.id}" data-n="${k}"`,q.motivo===m?'pri':'')).join('')+'</div>':''}</div>`;
+}
+function questoesInicio(){
+  const fila=questoesHoje(), erros=errosAbertos(), total=vivos('questao').filter(q=>q.erro).length;
+  let q=atualQ&&D[atualQ]&&!D[atualQ].del&&respostas[atualQ]!==undefined?D[atualQ]:null, emErro=false;
+  if(!q){q=fila[0];if(!q){q=erros[0];emErro=!!q}atualQ=q?.id??null}else emErro=!!q.emCaderno;
+  return `<h2>${emErro?'Caderno de erros · '+total:'Questões de hoje · '+fila.length}</h2>`+
+    (q?questaoHTML(q,'')+(respostas[q.id]!==undefined?`<div class="acoes">${botao('proxima','Próxima','','pri')}</div>`:''):'<small>Nenhuma questão pendente hoje.</small>')+
+    `<div class="acoes"><a class="btn" href="#/treino/questao">Gerar questões extras</a><a class="btn" href="#/erros">Caderno de erros (${total})</a></div>`;
+}
+function telaErros(){
+  const l=vivos('questao').filter(q=>q.erro);
+  return caminho()+`<h1>Caderno de erros · ${l.length}</h1>`+(l.map(q=>questaoHTML(q,'')).join('')||'<small>Nenhum erro anotado.</small>');
+}
+const seletor=(id,rotulo,opcoes,atual)=>`<label>${rotulo}<br><select id="${id}">${opcoes.map(([v,t])=>`<option value="${v}" ${v===atual?'selected':''}>${esc(t)}</option>`).join('')}</select></label>`;
+let filtro={ano:'',materia:'',bim:'0',qtd:'10'};
+function telaTreino(tipo){
+  filtro.ano||=ler('anoAtual','ano2');
+  const nome=tipo==='card'?'Flashcards':'Questões';
+  const lista=sessao.tipo===tipo?sessao.ids.map(i=>D[i]).filter(Boolean):[];
+  let corpo='';
+  if(lista.length&&tipo==='card'){const c=lista[sessao.k];
+    corpo=c?`<div class="caixa flash"><small>${esc(nomeMat(c.materia))} · ${sessao.k+1} de ${lista.length}</small>${esc(virado?c.verso:c.frente)}</div><div class="acoes">${botao('virar',virado?'Ver pergunta':'Virar','','pri')}${botao('seguinte','Próximo')}</div>`:'<p>Fim dos flashcards extras.</p>'}
+  else if(lista.length){corpo=lista.map((q,k)=>questaoHTML(q,(k+1)+'. ')).join('');
+    const f=lista.filter(q=>respostas[q.id]!==undefined);if(f.length===lista.length)corpo+=`<p>Acertos: ${f.filter(q=>respostas[q.id]===q.correta).length} de ${lista.length}</p>`}
+  return caminho()+`<h1>${nome} extras</h1><small>Não mexem na sua revisão espaçada.</small>
+  ${seletor('tAno','Ano',todos('ano').sort((a,b)=>a.ordem-b.ordem).map(a=>[a.id,a.nome]),filtro.ano)}
+  ${seletor('tMateria','Matéria',[['','Todas as matérias'],...materias(filtro.ano).map(m=>[m.id,m.nome])],filtro.materia)}
+  ${seletor('tBim','Bimestre',[['0','Ano todo'],...[1,2,3,4].map(b=>[String(b),b+'º bimestre'])],filtro.bim)}
+  ${seletor('tQtd','Quantidade',[['5','5'],['10','10'],['15','15']],filtro.qtd)}
+  <div class="acoes">${gerando?'<span>Gerando…</span>':botao('gerarExtra','Gerar',`data-id="${tipo}"`,'pri')}</div>${corpo}`;
+}
+async function gerarExtra(tipo){
+  const base=vivos('item').filter(i=>i.resumo&&D[i.materia].pai===filtro.ano&&(!filtro.materia||i.materia===filtro.materia)&&(filtro.bim==='0'||i.bim===+filtro.bim));
+  if(!base.length)throw Error('não há aulas com resumo nesse filtro');
+  if(!chave()&&!chaveGroq())throw Error('configure a chave do Gemini ou do Groq em ⚙');
+  /* sorteia aulas e reparte o espaço entre elas, para misturar o conteúdo */
+  const escolhidas=[...base].sort(()=>Math.random()-.5).slice(0,8);
+  const montar=max=>escolhidas.map((i,k)=>`[AULA ${k} - ${nomeMat(i.materia)}]\n${i.resumo.slice(0,Math.floor(max/escolhidas.length))}`).join('\n\n');
+  const qtd=+filtro.qtd;
+  const pedido=max=>`Usando somente os resumos abaixo, crie ${qtd} ${tipo==='card'?'flashcards':'questões de múltipla escolha no estilo de prova de residência médica'} variados, em português, misturando as aulas. Não invente conteúdo. Responda só em JSON: {"itens":[${tipo==='card'?'{"aula":0,"frente":"","verso":""}':'{"aula":0,"enunciado":"","alternativas":["","","",""],"correta":0,"explicacao":""}'}]}. "aula" é o número da aula usada.\n\n${montar(max)}`;
+  let texto;
+  try{if(!chave())throw Error('sem chave do Gemini');texto=await gerar([{text:pedido(40000)}],{responseMimeType:'application/json'})}
+  catch(e){if(!chaveGroq())throw e;texto=await textoGroq(pedido(8000),true,4500)}
+  let j;try{j=JSON.parse(texto)}catch{throw Error('a IA respondeu em formato inválido; tente de novo')}
+  const ids=[];
+  for(const x of (j.itens||[]).slice(0,qtd)){
+    const origem=escolhidas[x.aula]||escolhidas[0], comum={id:'x'+novoId(),tipo,materia:origem.materia,extra:true};
+    if(tipo==='card'){if(!x.frente||!x.verso)continue;salvar({...comum,frente:String(x.frente),verso:String(x.verso)})}
+    else{if(!x.enunciado||x.alternativas?.[x.correta]===undefined)continue;salvar({...comum,enunciado:String(x.enunciado),alternativas:x.alternativas.map(String),correta:+x.correta,explicacao:String(x.explicacao||'')})}
+    ids.push(comum.id);
+  }
+  if(!ids.length)throw Error('nada foi gerado; tente de novo');
+  sessao={ids,tipo,k:0};virado=false;
+}
+const SLIDES='application/vnd.google-apps.presentation';
+const slidesDe=i=>itensDe(i.materia).filter(x=>x.bim===i.bim&&[SLIDES,'application/pdf'].includes(x.mime)).sort((a,b)=>b.data.localeCompare(a.data));
+async function subirGemini(blob,mime){
+  const ini=await gem(GEM+'/upload/v1beta/files',{method:'POST',headers:{'X-Goog-Upload-Protocol':'resumable','X-Goog-Upload-Command':'start',
+    'X-Goog-Upload-Header-Content-Length':String(blob.size),'X-Goog-Upload-Header-Content-Type':mime,'Content-Type':'application/json'},body:JSON.stringify({file:{display_name:'slide'}})});
+  return (await (await fetch(ini.headers.get('X-Goog-Upload-URL'),{method:'POST',headers:{'X-Goog-Upload-Offset':'0','X-Goog-Upload-Command':'upload, finalize'},body:blob})).json()).file;
+}
+async function corrigirComSlides(id,ids){
+  if(!chave())throw Error('a correção com slides precisa da chave do Gemini');
+  if(processando.has(id))return;
+  const etapa=t=>{processando.set(id,t);msg(t);render()};
+  try{
+    const anexos=[];
+    for(const sid of ids){const x=D[sid];etapa('Lendo '+x.nome+'…');
+      const ps=await partes(sid);let blob;
+      if(ps.length)blob=new Blob(ps.map(p=>p.blob),{type:x.mime});
+      else{await entrar();blob=await (await api(x.mime===SLIDES?`${API}/${x.drive}/export?mimeType=application/pdf`:`${API}/${x.drive}?alt=media`)).blob()}
+      const f=await subirGemini(blob,'application/pdf');anexos.push({file_data:{mime_type:'application/pdf',file_uri:f.uri}});
+    }
+    etapa('Conferindo a aula com os slides…');
+    const i=D[id];
+    const resumo=await gerar([...anexos,{text:`Os anexos são os slides da aula de ${nomeMat(i.materia)}. Abaixo está a transcrição automática, que pode ter erros. Faça um resumo de estudo em português do que foi dado na aula, usando os slides para corrigir nomes, termos, doses e valores mal transcritos. Texto simples, sem Markdown, com títulos curtos e tópicos iniciados por "•". No fim, liste em "Conferir" tudo em que a fala e o slide parecem divergir ou que continue duvidoso, sem escolher sozinho.\n\n${i.transcricao}`}]);
+    salvar({...D[id],resumo,docSujo:true,slides:ids});
+    for(const r of [...daAula('card',id),...daAula('questao',id)])salvar({...r,del:true});
+    etapa('Refazendo flashcards e questões…');await gerarEstudo(id);
+    if(logado()){etapa('Salvando o resumo no Drive…');await sync()}
+    msg('Resumo conferido com os slides.');
+  }finally{processando.delete(id);render()}
+}
+function blocoSlides(i){
+  if(!i.transcricao)return '';
+  const l=slidesDe(i);
+  return `<h2>Conferir com os slides</h2>`+(l.length?l.map(x=>`<div><input type="checkbox" style="width:auto" data-slide="${x.id}" ${(i.slides?i.slides.includes(x.id):x.data===i.data)?'checked':''}> ${esc(x.nome)}</div>`).join('')+`<div class="acoes">${botao('corrigir','Corrigir resumo com os slides marcados',`data-id="${i.id}"`)}</div>`:'<small>Envie o PDF do slide para a pasta deste bimestre.</small>');
 }
 function inicio(){
   /* só o que vence hoje ou ficou atrasado; no máximo a próxima revisão de cada aula */
@@ -607,6 +709,7 @@ function inicio(){
   <div class="acoes">${botao('novoAno','+ Ano')}</div>
   <h2>Revisões de hoje · ${hoje.length}</h2>${hoje.map(linhaRev).join('')||'<small>Nenhuma revisão para hoje.</small>'}
   ${flashInicio()}
+  ${questoesInicio()}
   <h2>Meu progresso</h2><div class="nums">
     <div class="caixa"><strong>${aulas.ok}/${aulas.total}</strong>aulas estudadas${barra(aulas.p)}</div>
     <div class="caixa"><strong>${seq}</strong>dias seguidos estudando</div></div>
@@ -638,8 +741,7 @@ function telaPratica(id){
 let respostas={};
 function telaQuiz(id){
   const qs=daAula('questao',id), feitas=qs.filter(q=>q.id in respostas);
-  return caminho([D[id].nome,'#/aula/'+id])+`<h1>Questões · ${esc(D[id].nome)}</h1>`+qs.map((q,k)=>{const r=respostas[q.id], ja=r!==undefined;
-    return `<div class="caixa" style="margin-bottom:10px"><p>${k+1}. ${esc(q.enunciado)}</p>${q.alternativas.map((a,n)=>`<button style="display:block;width:100%;text-align:left;margin-top:6px" class="${ja&&n===q.correta?'pri':''}" data-a="responder" data-id="${q.id}" data-n="${n}" ${ja?'disabled':''}>${'ABCDE'[n]||n+1}) ${esc(a)}${ja&&n===r&&r!==q.correta?' ✗':''}${ja&&n===q.correta?' ✓':''}</button>`).join('')}${ja?`<small style="margin-top:8px">${esc(q.explicacao)}</small>`:''}</div>`}).join('')
+  return caminho([D[id].nome,'#/aula/'+id])+`<h1>Questões · ${esc(D[id].nome)}</h1>`+qs.map((q,k)=>questaoHTML(q,(k+1)+'. ')).join('')
   +(qs.length&&feitas.length===qs.length?`<p>Acertos: ${feitas.filter(q=>respostas[q.id]===q.correta).length} de ${qs.length}</p>${botao('refazerQuiz','Responder de novo')}`:'');
 }
 function telaAula(id){
@@ -653,14 +755,15 @@ function telaAula(id){
   ${atalhos(id)}
   ${botao('renomear','Renomear',`data-id="${id}"`)}${botao('apagar','Apagar',`data-id="${id}"`,'perigo')}</div>${processando.has(id)?'<p>'+esc(processando.get(id))+'</p>':''}
   ${(i.revisoes||[]).length?'<small>Revisões: '+i.revisoes.map(r=>dataBR(r.data)+(r.feita?' ✓':'')).join(' · ')+'</small>':''}
+  ${blocoSlides(i)}
   ${campo('notas','Minhas anotações')}${campo('transcricao','Transcrição')}
   <div class="acoes">${botao('pedido','Copiar pedido de resumo e flashcards',`data-id="${id}"`)}</div>${i.doc?`<h2>Resumo</h2><div class="acoes"><a class="btn pri" target="_blank" rel="noopener" href="https://docs.google.com/document/d/${encodeURIComponent(i.doc)}/edit">Editar no Google Docs</a></div><div class="caixa" style="white-space:pre-wrap">${esc(i.resumo)}</div>`:campo('resumo','Resumo')+(i.resumo?`<div class="acoes">${botao('criarDoc','Salvar resumo no Drive',`data-id="${id}"`,'pri')}</div>`:'')}`;
 }
 let virado=false;
 function telaFlash(m){
-  const fila=cardsHoje(m).sort((a,b)=>a.prox.localeCompare(b.prox)||a.id.localeCompare(b.id)),c=fila[0];
+  const fila=cardsHoje(m),c=fila[0];
   const mats=todos('materia').sort((a,b)=>a.nome.localeCompare(b.nome));
-  const lista=vivos('card').filter(x=>!m||x.materia===m);
+  const lista=vivos('card').filter(x=>!x.extra&&(!m||x.materia===m));
   return caminho(...(m?[[nomeMat(m),'#/materia/'+m]]:[]))+`<h1>Flashcards</h1><small>${fila.length} para hoje · ${lista.length} no total</small>
   ${c?`<div class="caixa flash"><small>${esc(nomeMat(c.materia))}</small>${esc(c.frente)}${virado?'<hr>'+esc(c.verso):''}</div><div class="acoes">${virado?
     botao('nota','Errei',`data-id="${c.id}" data-n="0"`)+botao('nota','Difícil',`data-id="${c.id}" data-n="1"`)+botao('nota','Fácil',`data-id="${c.id}" data-n="2"`,'pri'):botao('virar','Mostrar resposta','','pri')}</div>`:'<p>Nenhum card para revisar agora.</p>'}
@@ -673,15 +776,17 @@ const telaConfig=()=>caminho()+`<h1>Configuração</h1><label>ID do cliente OAut
   <label>Chave do Groq (reserva para quando o Gemini falhar)<input id="groq" type="password" autocomplete="off" value="${esc(chaveGroq())}"></label>
   <label>Modelo<input id="modelo" value="${esc(ler('modelo','')||MODELO)}"></label>
   <label>Ano que estou cursando<br><select id="anoAtual">${todos('ano').sort((a,b)=>a.ordem-b.ordem).map(a=>`<option value="${a.id}" ${a.id===ler('anoAtual','ano2')?'selected':''}>${esc(a.nome)}</option>`).join('')}</select></label>
+  <label>Flashcards por dia<input id="limCards" type="number" min="0" value="${limite('limCards',5)}"></label>
+  <label>Questões por dia<input id="limQuestoes" type="number" min="0" value="${limite('limQuestoes',10)}"></label>
   <h2>Agendas no plano do dia</h2>${agendas.map(c=>`<div><input type="checkbox" style="width:auto" data-agenda="${esc(c.id)}" ${(ler('marcadas',null)?.includes(c.id)??c.principal)?'checked':''}> ${esc(c.nome)}</div>`).join('')||'<small>Sincronize para listar suas agendas.</small>'}`;
 
 function render(){
   const [,t,x,y]=location.hash.split('/');
   const ok=id=>D[id]&&!D[id].del;
-  const telas={ano:()=>ok(x)&&telaAno(x),materia:()=>ok(x)&&telaMateria(x),bim:()=>ok(x)&&telaBim(x,y),aula:()=>ok(x)&&ok(D[x].materia)&&telaAula(x),flash:()=>telaFlash(x),pratica:()=>ok(x)&&telaPratica(x),quiz:()=>ok(x)&&telaQuiz(x),config:telaConfig};
+  const telas={ano:()=>ok(x)&&telaAno(x),materia:()=>ok(x)&&telaMateria(x),bim:()=>ok(x)&&telaBim(x,y),aula:()=>ok(x)&&ok(D[x].materia)&&telaAula(x),flash:()=>telaFlash(x),pratica:()=>ok(x)&&telaPratica(x),quiz:()=>ok(x)&&telaQuiz(x),treino:()=>telaTreino(x==='questao'?'questao':'card'),erros:telaErros,config:telaConfig};
   $('#app').innerHTML=(telas[t]&&telas[t]())||inicio();
 }
-addEventListener('hashchange',()=>{virado=false;respostas={};
+addEventListener('hashchange',()=>{virado=false;respostas={};atualQ=null;sessao={ids:[],tipo:'',k:0};
   const [,t,id]=location.hash.split('/');
   if(t==='aula'&&D[id]?.doc&&logado())lerDoc(id).then(m=>{if(m)render()}).catch(()=>{});
   render();scrollTo(0,0)});
@@ -714,15 +819,33 @@ const acoes={
   estudei(id){salvar({...D[id],estudada:true,revisoes:D[id].revisoes||agendaRev(dia())});registrar()},
   revisar(id,n){marcarRevisao(id,+n)},
   virar(){virado=!virado},
-  responder(id,n){respostas[id]=+n;registrar()},
+  responder(id,n){
+    const q=D[id], acertou=+n===q.correta;respostas[id]=+n;
+    const noCaderno=!!q.erro&&(q.feito!==dia()||q.emCaderno||location.hash==='#/erros');
+    const novo={...q,erro:!acertou,emCaderno:noCaderno||(q.erro&&q.feito===dia())};
+    if(noCaderno||(q.erro&&q.feito===dia()))novo.revisto=dia();
+    else if(!q.extra){const degrau=q.degrau||0;novo.feito=dia();novo.degrau=acertou?degrau+1:degrau;
+      novo.prox=!acertou?dia(1):degrau>=DEGRAUS.length?'9999-12-31':dia(DEGRAUS[degrau])}
+    else novo.feito=dia();
+    salvar(novo);registrar()},
+  motivo(id,n){salvar({...D[id],motivo:MOTIVOS[+n]})},
+  proxima(){delete respostas[atualQ];atualQ=null},
+  seguinte(){sessao.k++;virado=false},
+  async gerarExtra(tipo){gerando=true;render();try{await gerarExtra(tipo)}finally{gerando=false}},
+  corrigir(id){
+    const ids=[...document.querySelectorAll('[data-slide]:checked')].map(x=>x.dataset.slide);
+    if(!ids.length)throw Error('marque pelo menos um slide');
+    if(!confirm('Isso substitui o resumo (e o Doc), os flashcards e as questões desta aula. Continuar?'))return;
+    corrigirComSlides(id,ids).catch(e=>msg('Falha: '+e.message));
+  },
   refazerQuiz(){respostas={}},
   nota(id,n){const c=D[id];
     if(c.aula){const degrau=+n===0?c.degrau:c.degrau+1;
       let prox=+n===0?dia(1):c.degrau>=DEGRAUS.length?'9999-12-31':dia(DEGRAUS[c.degrau]);
       if(prox<=dia())prox=dia(1);
-      salvar({...c,degrau,prox});virado=false;registrar();return}
+      salvar({...c,degrau,prox,feito:dia()});virado=false;registrar();return}
     const int=+n===0?0:+n===1?Math.max(1,Math.round((c.int||0)*1.2)):Math.max(3,Math.round((c.int||0)*2.5));
-    salvar({...c,int,prox:dia(int||1)});virado=false;registrar()},
+    salvar({...c,int,prox:dia(int||1),feito:dia()});virado=false;registrar()},
   criar(){const materia=$('#fm').value;let n=0;
     for(const l of $('#fc').value.split('\n')){const [f,...v]=l.split(';');if(f.trim()&&v.join(';').trim()){salvar({id:novoId(),tipo:'card',materia,frente:f.trim(),verso:v.join(';').trim(),prox:dia(),int:0});n++}}
     msg(n?n+' card(s) criado(s).':'Use o formato: pergunta ; resposta')},
@@ -740,12 +863,16 @@ document.addEventListener('click',async e=>{
   const b=e.target.closest('[data-a]');if(!b)return;
   try{await acoes[b.dataset.a](b.dataset.id,b.dataset.n);if(b.dataset.a!=='pedido')render()}catch(err){msg('Falha: '+err.message)}
 });
+document.addEventListener('change',e=>{
+  const campo={tAno:'ano',tMateria:'materia',tBim:'bim',tQtd:'qtd'}[e.target.id];
+  if(campo){filtro[campo]=e.target.value;if(campo==='ano')filtro.materia='';render()}
+});
 document.addEventListener('input',e=>{
   const t=e.target;
   if(t.dataset.campo)salvar({...D[t.dataset.id],[t.dataset.campo]:t.value});
   if(t.dataset.agenda){gravarLocal('marcadas',[...document.querySelectorAll('[data-agenda]:checked')].map(x=>x.dataset.agenda));gravarLocal('agenda',null)}
   if(t.id==='gemini'||t.id==='groq')gravarLocal('geminiU',Date.now());
-  if(['cid','gemini','groq','modelo','anoAtual'].includes(t.id))gravarLocal(t.id,t.value.trim());
+  if(['cid','gemini','groq','modelo','anoAtual','limCards','limQuestoes'].includes(t.id))gravarLocal(t.id,t.value.trim());
 });
 $('#arquivo').onchange=async e=>{
   const files=[...e.target.files];e.target.value='';
