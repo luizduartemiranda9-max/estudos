@@ -614,7 +614,7 @@ const ultimoTopico=md=>Math.max(0,...[...md.matchAll(/^#{1,2} .*?T[óo]pico (\d+
 const continuar=(md,base)=>md.replace(/^(# .*?T[óo]pico )(\d+)/gm,(m,a,k)=>a+(+k+base)).replace(/^(## )(\d+)(\.\d+)/gm,(m,a,k,r)=>a+(+k+base)+r);
 /* o destaque de prova não é decidido pela IA: só vale o que está dito na transcrição, citado ao pé da letra */
 const TITULO_PROVA='> 📢 **Alerta de conteúdo de prova (palavras do professor, sem correção; vale o texto do resumo):**';
-const SINAL=/\b(cai|cair|caira|caiu|vai estar|vai ter|estara)\b[^.!?]{0,30}\b(na|em|nessa|nesta) (minha |nossa )?prova\b|\b(vou|vamos|irei) (cobrar|perguntar)\b|\b(vai ser|sera) cobrad[oa]\b|\b(importante|atencao) (para|pra) (a )?prova\b|\bquestao (de|da|na|para a|pra) prova\b|\b(isso|isto) (e|vai ser) (questao de )?prova\b|\bcara (da|de) prova\b|\b(cai|cair|aparece|aparecer|vai estar|vai ter)\b[^.!?]{0,30}\b(na|em|no dia da|no dia de) (a )?avaliacao\b|\b(cai|cair|aparece|aparecer)\b[^.!?]{0,15}\bno dia da prova\b|\b(aparece|aparecer) na prova\b|\b(adoro|gosto de|costumo) (perguntar|cobrar)\b|\bsempre (pergunto|cobro)\b/;
+const SINAL=/\b(cai|cair|caira|caiu|vai estar|vai ter|estara)\b[^.!?]{0,30}\b(na|em|nessa|nesta) (minha |nossa )?prova\b|\b(vou|vamos|irei) (cobrar|perguntar)\b|\b(vai ser|sera) cobrad[oa]\b|\b(importante|atencao) (para|pra) (a )?prova\b|\bquestao (de|da|na|para a|pra) prova\b|\b(isso|isto) (e|vai ser) (questao de )?prova\b|\bcara (da|de) prova\b|\b(cai|cair|aparece|aparecer|vai estar|vai ter)\b[^.!?]{0,30}\b(na|em|no dia da|no dia de) (a )?avaliacao\b|\b(cai|cair|aparece|aparecer)\b[^.!?]{0,15}\bno dia da prova\b|\b(aparece|aparecer) na prova\b|\b(adoro|gosto de|costumo) (perguntar|cobrar)\b|\bsempre (pergunto|cobro)\b|\b(porque|que) (isso )?(e|vai ser) prova\b/;
 const PARALELA=/\bguard\w+ (o|os) celular|\blista de (chamada|presenca)|\b(gente|pessoal|galera) (do|ai do) fundo|\bo jogo\b|\bsilencio\b|\bintervalo\b/;
 const semAcento=x=>x.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 function falasDeProva(transcricao){
@@ -625,7 +625,7 @@ function falasDeProva(transcricao){
     usar.add(k);
     const pegar=j=>{if(!f[j]||PARALELA.test(semAcento(f[j]))||(j>k&&/^(agora|passando|por ultimo|voltando|proximo|mudando)\b/.test(semAcento(f[j]))))return false;usar.add(j);return true};
     /* "isso vai cair": o assunto veio antes. "atenção para a prova": vem depois. Nos outros casos, os dois lados */
-    if(/^(e |entao |mas )?(isso|isto|esse|essa|gravem isso)\b/.test(n))pegar(k-1);
+    if(/^(e |entao |mas )?(isso|isto|esse|essa|gravem isso|anotem isso|anota isso)\b/.test(n))pegar(k-1);
     else if(/\batencao (para|pra) (a )?prova\b/.test(n)){for(let j=k+1;j<=k+3&&pegar(j);j++);}
     else{pegar(k-1);pegar(k+1)}
   });
@@ -634,7 +634,7 @@ function falasDeProva(transcricao){
   return trechos;
 }
 /* grafias que a transcrição erra e a IA deixa passar: troca certa, sem depender dela. Acrescente aqui as que aparecerem */
-const GRAFIAS=[[/\b(m)uscarím(?=ic)/gi,'$1uscarín'],[/\bcAMP\b/g,'AMPc'],[/\bANPA\b/g,'AMPA'],[/(p)arasimp(?=[aá]tic)/gi,'$1arassimp'],[/(r)hodopsin/gi,'$1odopsin'],[/\b(a)macrin(?=as?\b)/gi,'$1mácrin']];
+const GRAFIAS=[[/\bCB(?=[48]\b)/g,'CD'],[/\b(m)uscarím(?=ic)/gi,'$1uscarín'],[/\bcAMP\b/g,'AMPc'],[/\bANPA\b/g,'AMPA'],[/(p)arasimp(?=[aá]tic)/gi,'$1arassimp'],[/(r)hodopsin/gi,'$1odopsin'],[/\b(a)macrin(?=as?\b)/gi,'$1mácrin']];
 const grafia=t=>GRAFIAS.reduce((x,[de,para])=>x.replace(de,para),t);
 const destacar=(resumo,transcricao)=>{
   const limpo=resumo.replace(/⭐\s*(CAI NA PROVA\s*:?)?\s*/gi,'').split('\n').filter(l=>!/^\s*>.*(cobrad[oa]|cai(rá)? (na|em) prova|(será|vai ser) [^.]*(na|em) prova)/i.test(l)).join('\n'), falas=falasDeProva(transcricao);
@@ -645,7 +645,7 @@ const selo=x=>x.prova?'⭐ Cai na prova · ':'';
 /* padrão das questões: edite aqui para mudar o estilo */
 const ESTILO='Padrão de prova de residência médica no Brasil: a maioria das questões deve começar com um caso clínico curto e realista (idade, sexo, queixa, história, exame físico ou laboratório pertinentes) e exigir raciocínio (diagnóstico provável, mecanismo, conduta ou interpretação), não decoreba. Use 4 alternativas plausíveis e só uma correta. Na explicação, diga por que a correta está certa e por que cada uma das outras está errada. O cenário do caso pode ser criado por você, mas o conhecimento cobrado tem de estar no material; se o material for de ciência básica, aplique o mecanismo a uma situação clínica sem exigir conduta que ele não ensine. Não invente doses nem dados que não estejam no material. Nos flashcards, prefira perguntas de aplicação (mini caso ou "por que"), com respostas curtas.';
 /* segunda leitura: só depois dela o resumo vai para o Drive e vira flashcards e questões */
-const REVISAO='Você é o revisor de um resumo de aula de medicina. Compare o RESUMO com a TRANSCRIÇÃO e com os slides anexados, se houver. 1) Apague toda afirmação, célula de tabela, conexão clínica, resposta ou dica que não esteja na transcrição nem nos slides. 2) Recoloque o que a aula ensinou e ficou de fora. 3) Confira a grafia de cada nome de fármaco, molécula, enzima, receptor, microrganismo, doença, estrutura e sigla, usando o slide e, só para a grafia do nome, o seu conhecimento médico (esta é a única exceção à regra principal: corrija o nome, nunca acrescente informação sobre ele). Procure ativamente palavras que não fazem sentido no contexto (uma palavra comum no lugar de um termo de anatomia ou de farmacologia) e troque pelo termo certo. Escreva os termos como se usa em português do Brasil (por exemplo: rodopsina, parassimpático, amácrinas, GMPc). Anote cada correção em "## Conferir" no formato "Nome corrigido: \"como estava\" → \"como ficou\"". Se não tiver certeza de qual é o nome, não troque: anote como dúvida. 4) Se algo dito na aula ou escrito no slide parecer contrariar o conhecimento médico estabelecido, não altere: anote em "## Conferir" começando com "Possível erro:" e explique em uma linha o motivo. Faça essa verificação frase por frase, inclusive no que o professor disser que está no slide. Compare um por um os tempos, doses, valores e frases como "o mais rápido" ou "o mais potente" com as tabelas dos slides. Devolva somente o resumo completo já revisado, sem comentar o que mudou.';
+const REVISAO='Você é o revisor de um resumo de aula de medicina. Compare o RESUMO com a TRANSCRIÇÃO e com os slides anexados, se houver. 1) Apague toda afirmação, célula de tabela, conexão clínica, resposta ou dica que não esteja na transcrição nem nos slides. 2) Recoloque o que a aula ensinou e ficou de fora. 3) Confira a grafia de cada nome de fármaco, molécula, enzima, receptor, microrganismo, doença, estrutura e sigla, usando o slide e, só para a grafia do nome, o seu conhecimento médico (esta é a única exceção à regra principal: corrija o nome, nunca acrescente informação sobre ele). Procure ativamente palavras que não fazem sentido no contexto (uma palavra comum no lugar de um termo de anatomia ou de farmacologia) e troque pelo termo certo. Escreva os termos como se usa em português do Brasil (por exemplo: rodopsina, parassimpático, amácrinas, GMPc). Anote cada correção em "## Conferir" no formato "Nome corrigido: \"como estava\" → \"como ficou\"". Se não tiver certeza de qual é o nome, não troque: anote como dúvida. 4) Se algo dito na aula ou escrito no slide parecer contrariar o conhecimento médico estabelecido, não altere: anote em "## Conferir" começando com "Possível erro:" e explique em uma linha o motivo. Além disso, no próprio texto, logo depois da frase duvidosa, escreva "(⚠ possível erro, ver Conferir)". Faça essa verificação frase por frase, inclusive no que o professor disser que está no slide. Compare um por um os tempos, doses, valores e frases como "o mais rápido" ou "o mais potente" com as tabelas dos slides. Devolva somente o resumo completo já revisado, sem comentar o que mudou.';
 const semAlerta=r=>r.startsWith(TITULO_PROVA)?r.slice(r.indexOf('\n\n')+2):r;
 async function revisar(id){
   const i=D[id], antes=semAlerta(i.resumo);
@@ -668,7 +668,7 @@ async function revisar(id){
   parar(id);salvar({...D[id],resumo:destacar(renumerar(r),i.transcricao),resumoV:Date.now(),semRevisao:false});
 }
 async function gerarEstudo(id,substituir){
-  const i=D[id], prompt=`A partir somente do resumo da aula de ${nomeMat(i.materia)} abaixo, crie exatamente 7 flashcards e 5 questões de múltipla escolha, em português. ${ESTILO} Não invente conteúdo; se não houver conteúdo suficiente, crie menos. Responda só em JSON: {"flashcards":[{"frente":"","verso":""}],"questoes":[{"enunciado":"","alternativas":["","","",""],"correta":0,"explicacao":""}]}.  "correta" é o índice (0 a 3) da alternativa certa. Não use Markdown dentro dos textos.${i.resumo.includes('⭐')?PRIORIDADE:''}\n\n${i.resumo}`;
+  const i=D[id], prompt=`A partir somente do resumo da aula de ${nomeMat(i.materia)} abaixo, crie exatamente 7 flashcards e 5 questões de múltipla escolha, em português. ${ESTILO} Não invente conteúdo; se não houver conteúdo suficiente, crie menos. Não crie nenhum item sobre afirmação marcada como possível erro, no texto ou na seção Conferir. Responda só em JSON: {"flashcards":[{"frente":"","verso":""}],"questoes":[{"enunciado":"","alternativas":["","","",""],"correta":0,"explicacao":""}]}.  "correta" é o índice (0 a 3) da alternativa certa. Não use Markdown dentro dos textos.${i.resumo.includes('⭐')?PRIORIDADE:''}\n\n${i.resumo}`;
   let texto;
   try{texto=await gerar([{text:prompt}],{responseMimeType:'application/json'})}
   catch(e){if(!usaGroq())throw e;msg('Gemini indisponível, criando no Groq…');texto=await textoGroq(prompt.slice(0,9000),true,4200)}
@@ -694,7 +694,7 @@ async function processar(id,refazer,blob){
   try{
     if(!D[id].transcricao){
       if(usaGemini()){etapa('Preparando os termos dos slides…');await atualizarLocais();await lerTermos(D[id].materia,D[id].bim,true,1)}
-      etapa('Transcrevendo a aula…');usadas.clear();const t=await transcrever(D[id],blob);salvar({...D[id],transcricao:t,transcritor:[...usadas].join(' e ')})}
+      etapa('Transcrevendo a aula…');usadas.clear();const t=await transcrever(D[id],blob);salvar({...D[id],transcricao:t,transcritor:[...usadas].join(' e '),comTermos:termosUsaveis(D[id]),transcEditada:false,corrigirSlides:false})}
     if(refazer||!D[id].resumo){
     etapa('Gerando o resumo…');
     const instrucao=`Faça um resumo de estudo, em português, da aula de ${nomeMat(D[id].materia)} abaixo. ${FIEL} ${FOCO}\n${FORMATO}`;
@@ -1024,13 +1024,35 @@ async function resumoComSlides(id,ids){
   const i=D[id];
   return gerar([...anexos,{text:`Os anexos são os slides da aula de ${nomeMat(i.materia)}. Abaixo está a transcrição automática, que pode ter erros. Faça um resumo de estudo em português do que foi dado na aula, usando os slides para corrigir nomes, termos, doses e valores mal transcritos. Liste em "Conferir" também o que na fala e no slide parecer divergir, sem escolher sozinho. ${FIEL} ${FOCO}\n${FORMATO}\n\n${i.transcricao}`}]);
 }
+/* aula transcrita antes de os termos do slide existirem: ouve o áudio outra vez */
+const termosLidos=(materia,sid)=>(D[materia]?.slidesTermos||[]).includes(sid);
+const temAudio=i=>locais.has(i.id)||!!(i.drive&&logado());
+const faltaTermos=(i,ids)=>ids.filter(s=>D[s]&&!D[s].del&&termosLidos(i.materia,s)&&!(i.comTermos||[]).includes(s));
+const termosUsaveis=i=>slidesDe(i).filter(x=>termosLidos(i.materia,x.id)).map(x=>x.id);
+async function ouvirDeNovo(id,ids){
+  const i=D[id];
+  /* transcrição que você corrigiu à mão nunca é trocada; sem o áudio, fica a que já existe */
+  if(!faltaTermos(i,ids).length||i.transcEditada||!temAudio(i))return;
+  processando.set(id,'Ouvindo a aula outra vez, agora com os termos do slide…');msg(processando.get(id));
+  let t;
+  try{usadas.clear();t=await transcrever(i)}
+  catch(e){
+    /* áudio que não existe mais: segue com a transcrição antiga; limite ou internet: tenta depois */
+    if(!/ 404|outro aparelho/.test(e.message))throw e;
+    salvar({...D[id],comTermos:termosUsaveis(i)});return;
+  }
+  /* se a nova vier bem menor, alguma coisa se perdeu: fica a antiga */
+  const fica=t.length>=i.transcricao.length*.7;
+  salvar({...D[id],...(fica&&{transcricao:t,transcritor:[...usadas].join(' e '),corrigirSlides:true}),comTermos:[...new Set([...(i.comTermos||[]),...termosUsaveis(i)])]});
+}
 /* refaz resumo, flashcards e questões; o Doc anterior é preservado com "(anterior)" no nome */
 async function aplicarSlides(id,ids,vistos){
   const etapa=t=>{processando.set(id,t);msg(t);if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()};
+  await ouvirDeNovo(id,ids);
   etapa('Corrigindo a aula com os slides…');
   const resumo=await resumoComSlides(id,ids), i=D[id];
   salvar({...i,resumo:destacar(renumerar(resumo),i.transcricao),resumoV:Date.now(),slides:ids,slidesVistos:[...new Set([...(i.slidesVistos||[]),...vistos])],
-    refazerEstudo:true,semRevisao:true});
+    refazerEstudo:true,semRevisao:true,corrigirSlides:false});
   naFila(id); /* se a revisão não der agora, a fila termina depois */
   etapa('Revisando o resumo contra a aula…');await revisar(id);
   etapa('Refazendo flashcards e questões…');await gerarEstudo(id,true);
@@ -1083,7 +1105,7 @@ async function conferirTermos(){
 function statusSlides(materia,bim){
   const l=slidesDe({materia,bim}), lidos=l.filter(x=>(D[materia].slidesTermos||[]).includes(x.id)).length;
   const outros=itensDe(materia).filter(x=>x.bim===bim&&cat(x)==='s'&&!l.some(y=>y.id===x.id)).length;
-  return (l.length?`<p><small>Slides lidos para melhorar a transcrição: ${lidos} de ${l.length}</small></p>`:'')+(outros?`<p><small>${outros} slide(s) em PowerPoint não são lidos; salve em PDF.</small></p>`:'');
+  return (l.length?`<p><small>Slides lidos para melhorar a transcrição: ${lidos} de ${l.length}</small></p>`:outros?'':'<p><small>Nenhum slide em PDF neste bimestre. Quando você enviar um, ele é lido sozinho para melhorar a transcrição.</small></p>')+(outros?`<p><small>${outros} slide(s) em PowerPoint não são lidos; salve em PDF.</small></p>`:'');
 }
 /* dica para a transcrição: termos dos slides do bimestre, os mais novos primeiro */
 const termosDe=i=>emLista(D[i.materia]?.['termos'+i.bim]);
@@ -1093,12 +1115,16 @@ async function conferirSlides(){
   await atualizarLocais();
   for(const {id} of vivos('item').filter(i=>i.classe==='aula'&&i.transcricao&&i.resumo&&!i.semRevisao)){
     const i=D[id];
-    if(processando.has(id)||(falhasSlide[id]||0)>=3||(!i.refazerEstudo&&!slidesNovos(i).length))continue;
+    /* slide já ligado à aula, mas cujos termos só ficaram prontos depois da transcrição */
+    const atrasado=!!i.corrigirSlides||(!!i.comTermos&&!i.transcEditada&&temAudio(i)&&faltaTermos(i,i.slides||[]).length>0);
+    if(processando.has(id)||(falhasSlide[id]||0)>=3||(!i.refazerEstudo&&!atrasado&&!slidesNovos(i).length))continue;
     try{
       processando.set(id,'Conferindo slides…');
       if(i.refazerEstudo){await gerarEstudo(id,true);salvar({...D[id],refazerEstudo:false})}
       const r=await escolherSlides(id);
-      if(r.usar.length)await aplicarSlides(id,[...new Set([...(D[id].slides||[]),...r.usar])],r.vistos);
+      /* os termos do slide novo ainda não foram lidos: espera, para ouvir a aula já com eles */
+      if(r.usar.length&&(falhasSlide[i.materia+'-'+i.bim]||0)<3&&slidesSemTermos(i.materia,i.bim).some(x=>r.usar.includes(x.id)))continue;
+      if(r.usar.length||(atrasado&&D[id].slides?.length))await aplicarSlides(id,[...new Set([...(D[id].slides||[]),...r.usar])],r.vistos);
       else if(r.vistos.length)salvar({...D[id],slidesVistos:[...(D[id].slidesVistos||[]),...r.vistos]});
     }catch(e){if(e.status!==429)falhasSlide[id]=(falhasSlide[id]||0)+1;msg('Não consegui conferir os slides agora: '+e.message)}
     finally{processando.delete(id);if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()}
@@ -1391,7 +1417,7 @@ document.addEventListener('change',e=>{
 });
 document.addEventListener('input',e=>{
   const t=e.target;
-  if(t.dataset.campo)salvar({...D[t.dataset.id],[t.dataset.campo]:t.value});
+  if(t.dataset.campo)salvar({...D[t.dataset.id],[t.dataset.campo]:t.value,...(t.dataset.campo==='transcricao'&&{transcEditada:true})});
   if(t.dataset.agenda){gravarLocal('marcadas',[...document.querySelectorAll('[data-agenda]:checked')].map(x=>x.dataset.agenda));gravarLocal('agenda',null)}
   if(t.id==='gemini'||t.id==='groq')gravarLocal('geminiU',Date.now());
   if(['gemini','groq','modoIA','modelo'].includes(t.id))gravarLocal('pausas',{});
