@@ -307,37 +307,77 @@ const versao=i=>i.resumoV||1;
 const faltaNoGeral=i=>!!i.resumo&&!i.semRevisao&&i.noGeral!==versao(i);
 const paraMd=t=>t.replace(/^([ \t]*)•[ \t]*/gm,(m,e)=>e+e+'- ');
 const exportarMd=async doc=>(await (await api(`${API}/${doc}/export?mimeType=${encodeURIComponent(MD)}`)).text()).replace(/^\uFEFF/,'').replace(/\r/g,'').trimEnd();
-/* acrescenta no final do arquivo do bimestre; o que já está lá é lido e mantido */
+/* o arquivo do bimestre é dividido pela linha "Aula: nome · data" que abre cada aula */
+const CAB=/^[\\*_\s]*Aula: .*· \d{2}\/\d{2}\/\d{4}/;
+const RISCO=/^\s*(?:(?:\\?-\s*){3,}|(?:\\?\*\s*){3,}|(?:\\?_\s*){3,})$/;
+const chaveAula=l=>l.replace(/[\\*_]/g,'').replace(/\(versão nova[^)]*\)/,'').replace(/\s+/g,' ').trim();
+const aparar=linhas=>{const l=[...linhas];while(l.length&&(!l.at(-1).trim()||RISCO.test(l.at(-1))))l.pop();return l.join('\n').trim()};
+function separar(md){
+  const partes=[{chave:'',linhas:[]}];
+  for(const l of md.split('\n'))if(CAB.test(l))partes.push({chave:chaveAula(l),linhas:[l.replace(/ ?\(versão nova[^)]*\)/,'')]});else partes.at(-1).linhas.push(l);
+  return partes.map(p=>({chave:p.chave,texto:aparar(p.linhas)})).filter(p=>p.texto);
+}
+/* depois de trocar uma aula, os tópicos voltam a seguir a ordem 1, 2, 3… */
+function numerarBlocos(blocos){
+  let base=0;
+  return blocos.map(b=>{
+    const nums=[...b.matchAll(/^#{1,2} .*?T[óo]pico (\d+)/gm)].map(m=>+m[1]);
+    if(!nums.length)return b;
+    const d=base-(Math.min(...nums)-1);base=Math.max(...nums)+d;
+    return b.replace(/^(#{1,2} .*?T[óo]pico )(\d+)/gm,(m,a,k)=>a+(+k+d)).replace(/^(#{2,4} \**)(\d+)(?=\\?\.\d)/gm,(m,a,k)=>a+(+k+d));
+  });
+}
+const pastaVersoes=(materia,bim,pai)=>pasta(materia+'-b'+bim+'-v','Versões antigas',pai);
+/* uma aula refeita toma o lugar da anterior; antes disso o arquivo inteiro é copiado para "Versões antigas" */
 async function juntarNoGeral(materia,bim){
   const id=gid(materia,bim), do_bim=vivos('item').filter(i=>i.materia===materia&&i.bim===bim&&i.resumo&&!i.semRevisao&&!processando.get(i.id)?.startsWith('Gerando')).sort((a,b)=>a.data.localeCompare(b.data)||a.id.localeCompare(b.id));
   let doc=D[id]?.doc||(await buscar('resumo-geral-'+id))[0]?.id, meta=null;
-  if(doc)try{meta=await (await api(`${API}/${doc}?fields=trashed,modifiedTime`)).json()}catch(e){if(!/ 404/.test(e.message))throw e}
+  if(doc)try{meta=await (await api(`${API}/${doc}?fields=trashed,modifiedTime,parents`)).json()}catch(e){if(!/ 404/.test(e.message))throw e}
   if(!meta||meta.trashed)doc=null;
-  const novas=doc?do_bim.filter(faltaNoGeral):do_bim;
-  if(!novas.length)return;
+  const novas=doc?do_bim.filter(faltaNoGeral):do_bim, arrumar=!!doc&&D[id]?.v!==2;
+  if(!novas.length&&!arrumar)return;
   const nome=`Resumo - ${nomeMat(materia)} - ${bim}º bimestre`;
-  let texto='';
-  if(doc){
-    texto=await exportarMd(doc);
-    /* se você mexeu no arquivo, guarda uma cópia antes de salvar por cima */
-    if(D[id]?.mod&&meta.modifiedTime&&meta.modifiedTime!==D[id].mod)
-      await json(`${API}/${doc}/copy`,'POST',{name:`${nome} (cópia antes de ${new Date().toLocaleString('pt-BR').replace(/\//g,'-')})`,appProperties:{k:'resumo-antigo'}});
+  const titulo=i=>`Aula: ${i.nome} · ${dataBR(i.data)}`, chaves=i=>[i.cab,chaveAula(titulo(i))].filter(Boolean);
+  /* duas aulas com o mesmo nome e data: não dá para saber qual é qual, então nada delas é trocado */
+  const donos={};for(const i of vivos('item').filter(i=>i.materia===materia&&i.bim===bim&&i.resumo))for(const c of new Set(chaves(i)))donos[c]=(donos[c]||0)+1;
+  const partes=[];let trocou=false;
+  for(const p of doc?separar(await exportarMd(doc)):[]){
+    const igual=p.chave&&!(donos[p.chave]>1)&&partes.find(x=>x.chave===p.chave);
+    if(igual){igual.texto=p.texto;trocou=true}else partes.push(p);
   }
   for(const i of novas){
     let r=i.resumo;
     /* aula antiga, com Doc próprio: leva o texto de lá, com o que você tiver editado */
     if(i.doc&&!i.resumoV)try{r=await exportarMd(i.doc)}catch{}
-    texto+=`${texto?'\n\n---\n\n':''}*Aula: ${i.nome} · ${dataBR(i.data)}${doc&&i.noGeral?' (versão nova; a anterior continua acima)':''}*\n\n${continuar(paraMd(r),ultimoTopico(texto))}`;
+    const bloco={chave:chaveAula(titulo(i)),texto:`*${titulo(i)}*\n\n${paraMd(r)}`};
+    const k=partes.findIndex(p=>p.chave&&chaves(i).some(c=>c===p.chave&&!(donos[c]>1)));
+    if(k<0)partes.push(bloco);else{partes[k]=bloco;trocou=true}
   }
+  const editado=!!(doc&&D[id]?.mod&&meta.modifiedTime&&meta.modifiedTime!==D[id].mod);
+  const gravar=!!novas.length||trocou;
+  if(doc){
+    const pai=meta.parents?.[0];
+    /* cópias que versões anteriores do site deixaram soltas ao lado do arquivo vão para a subpasta */
+    if(arrumar)for(const f of await buscar('resumo-antigo')){
+      const m=await (await api(`${API}/${f.id}?fields=parents,name`)).json();
+      if(pai&&m.parents?.includes(pai)&&m.name.startsWith(nome))await json(`${API}/${f.id}?addParents=${await pastaVersoes(materia,bim,pai)}&removeParents=${pai}`,'PATCH',{});
+    }
+    if(trocou||(editado&&gravar))
+      await json(`${API}/${doc}/copy`,'POST',{name:`${nome} (antes de ${new Date().toLocaleString('pt-BR').replace(/\//g,'-')})`,appProperties:{k:'resumo-antigo'},...(pai&&{parents:[await pastaVersoes(materia,bim,pai)]})});
+  }
+  if(!gravar){salvar({...D[id],id,tipo:'geral',materia,bim,doc,v:2});return}
+  const texto=numerarBlocos(partes.map(p=>p.texto)).join('\n\n---\n\n');
   const dados_=doc?{}:{name:nome,mimeType:DOC,parents:[separa(materia)?await subpasta({materia,bim},'r'):await pastaBim({materia,bim})],appProperties:{k:'resumo-geral-'+id}};
   const corte='central'+novoId();
   const corpo=`--${corte}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(dados_)}\r\n--${corte}\r\nContent-Type: ${MD}; charset=UTF-8\r\n\r\n${texto}\n\r\n--${corte}--`;
   const f=await (await api(`${UP}${doc?'/'+doc:''}?uploadType=multipart&fields=id,modifiedTime`,{method:doc?'PATCH':'POST',headers:{'Content-Type':'multipart/related; boundary='+corte},body:corpo})).json();
-  salvar({id,tipo:'geral',materia,bim,doc:f.id,mod:f.modifiedTime||''});
-  for(const i of novas)salvar({...D[i.id],noGeral:versao(i),resumoV:versao(i)});
+  salvar({id,tipo:'geral',materia,bim,doc:f.id,mod:f.modifiedTime||'',v:2});
+  for(const i of novas)salvar({...D[i.id],noGeral:versao(i),resumoV:versao(i),cab:chaveAula(titulo(i))});
 }
 async function atualizarGerais(){
   const grupos=new Map(vivos('item').filter(faltaNoGeral).map(i=>[gid(i.materia,i.bim),i]));
+  /* arquivos criados antes de existir a subpasta são arrumados uma vez */
+  for(const g of vivos('geral'))if(g.v!==2&&D[g.materia]&&!D[g.materia].del)grupos.set(g.id,g);
   for(const i of grupos.values())
     try{await juntarNoGeral(i.materia,i.bim)}catch(e){avisoAgenda+=' · resumo não foi para o Drive: '+e.message}
 }
@@ -593,9 +633,12 @@ function falasDeProva(transcricao){
   for(const k of [...usar].sort((a,b)=>a-b)){if(k===ant+1)trechos[trechos.length-1]+=' '+f[k];else trechos.push(f[k]);ant=k}
   return trechos;
 }
+/* grafias que a transcrição erra e a IA deixa passar: troca certa, sem depender dela. Acrescente aqui as que aparecerem */
+const GRAFIAS=[[/\bANPA\b/g,'AMPA'],[/(p)arasimp(?=[aá]tic)/gi,'$1arassimp'],[/(r)hodopsin/gi,'$1odopsin'],[/\b(a)macrin(?=as?\b)/gi,'$1mácrin']];
+const grafia=t=>GRAFIAS.reduce((x,[de,para])=>x.replace(de,para),t);
 const destacar=(resumo,transcricao)=>{
   const limpo=resumo.replace(/⭐\s*(CAI NA PROVA\s*:?)?\s*/gi,''), falas=falasDeProva(transcricao);
-  return falas.length?`${TITULO_PROVA}\n>\n${falas.map(x=>`> - ⭐ "${x}"`).join('\n')}\n\n${limpo}`:limpo;
+  return grafia(falas.length?`${TITULO_PROVA}\n>\n${falas.map(x=>`> - ⭐ "${x}"`).join('\n')}\n\n${limpo}`:limpo);
 };
 const PRIORIDADE=' As falas marcadas com ⭐ no topo são o que o professor disse que cai na prova: crie primeiro os itens sobre eles e acrescente "prova":true apenas nesses itens.';
 const selo=x=>x.prova?'⭐ Cai na prova · ':'';
@@ -1315,7 +1358,7 @@ const acoes={
     const l=vivos(tipo);
     if(confirm(`Apagar TUDO: ${l.length} ${tipo==='card'?'flashcards':'questões'} de todas as matérias? Não dá para desfazer.`))apagarVarios(l)},
   retranscrever(id){
-    if(!confirm('Transcrever o áudio outra vez? Resumo, flashcards e questões desta aula serão refeitos. No arquivo do bimestre a versão nova entra no final, sem apagar a antiga.'))return;
+    if(!confirm('Transcrever o áudio outra vez? Resumo, flashcards e questões desta aula serão refeitos. No arquivo do bimestre a versão nova substitui a antiga, que fica guardada em "Versões antigas".'))return;
     try{localStorage.removeItem('parc-'+id);localStorage.removeItem('resg-'+id);Object.keys(localStorage).filter(k=>k.startsWith('groq-'+id+'-')).forEach(k=>localStorage.removeItem(k))}catch{}
     salvar({...D[id],transcricao:'',refazer:true,refazerEstudo:true});
     processar(id).catch(e=>msg('Falha: '+e.message))},
