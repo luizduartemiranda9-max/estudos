@@ -413,6 +413,28 @@ async function arquivoDe(i){
   if(ps.length)return new Blob(ps.map(p=>p.blob),{type:i.mime});
   return (await api(i.mime===SLIDES?`${API}/${i.drive}/export?mimeType=application/pdf`:`${API}/${i.drive}?alt=media`)).blob();
 }
+/* nome sem barras e com a extensão do arquivo */
+const EXT_NB={'audio/mpeg':'.mp3','audio/mp4':'.m4a','audio/webm':'.webm','audio/wav':'.wav','audio/ogg':'.ogg','application/pdf':'.pdf'};
+const nomeNb=(i,tipo)=>{const n=i.nome.replace(/[\\/]+/g,'-').trim(),e=EXT_NB[tipo]||'';return n.toLowerCase().endsWith(e)?n:n+e};
+const erroNb=(id,t)=>{const e=ler('nbErros',{});if(t)e[id]=t;else delete e[id];gravarLocal('nbErros',e)};
+/* receber não basta: o Notebook ainda processa o arquivo, e isso pode falhar */
+async function conferirFonte(nome){
+  for(let n=0;nome?.startsWith('notebooks/')&&n<20;n++){
+    let f;try{f=await (await api(`${NB}/v1/${nome}`)).json()}catch{return}
+    if(f.state==='FAILED')throw Object.assign(Error('o Notebook recebeu, mas não conseguiu processar'+(f.error?.message?': '+f.error.message:'')),{definitivo:true});
+    if(f.state!=='PROCESSING')return;
+    await new Promise(r=>setTimeout(r,3000));
+  }
+}
+/* o arquivo chega ao Notebook mesmo quando o navegador não consegue ler a resposta do envio:
+   por isso quem diz se chegou é a lista de fontes do caderno (e ela evita mandar duas vezes) */
+async function procurarFonte(c,i,tipo){
+  const nomes=[nomeNb(i,tipo),i.nome], usadas_=new Set(vivos('item').filter(x=>x.id!==i.id).map(x=>x.nbFonte).filter(Boolean));
+  let pag='';
+  do{const j=await (await api(`${NB}/v1/${c.caderno}/sources?pageSize=100${pag&&'&pageToken='+encodeURIComponent(pag)}`)).json();
+    const f=(j.sources||[]).find(f=>nomes.includes(f.displayName)&&!usadas_.has(f.name)&&f.state!=='FAILED');
+    if(f)return f;pag=j.nextPageToken||''}while(pag);
+}
 async function mandarNotebook(){
   if(mandando||!ler('nbLigado',false)||!navigator.onLine||!logado())return;
   if(!tk.nb)return avisoNb('Falta autorizar: toque em Sincronizar e marque a permissão do Gemini Notebook.');
@@ -421,22 +443,44 @@ async function mandarNotebook(){
     await atualizarLocais();
     for(const item of paraNotebook()){
       const i=D[item.id];
+      let etapa='ao ler o arquivo';
       try{
         msg(`Enviando "${i.nome}" para o Gemini Notebook…`);
-        const blob=await arquivoDe(i), tipo=i.mime===SLIDES?'application/pdf':MIME_NB[i.mime]||i.mime.split(';')[0];
-        const enviar_=c=>api(`${NB}/upload/v1/${c.caderno}/sources:upload?uploadType=media&source.displayName=${encodeURIComponent(i.nome)}`,{method:'POST',headers:{'Content-Type':tipo},body:blob});
-        let c=await caderno(i);
+        const tipo=i.mime===SLIDES?'application/pdf':MIME_NB[i.mime]||i.mime.split(';')[0];
+        etapa='ao abrir o caderno';
+        let c=await caderno(i), fonte, novo=false;
+        etapa='ao conferir o que já está no caderno';
         /* caderno apagado por você: cria outro */
-        try{await enviar_(c)}catch(e){if(!/ 404/.test(e.message))throw e;c=await caderno(i,true);await enviar_(c)}
-        salvar({...D[c.id],fontes:D[c.id].fontes+1});salvar({...D[i.id],nb:c.caderno});
+        try{fonte=await procurarFonte(c,i,tipo)}catch(e){if(!/ 404/.test(e.message))throw e;c=await caderno(i,true)}
+        if(!fonte){
+          etapa='ao ler o arquivo';
+          const blob=await arquivoDe(i);
+          etapa=`ao enviar (${(blob.size/1048576).toFixed(1)} MB, ${tipo})`;
+          try{
+            const r=await api(`${NB}/upload/v1/${c.caderno}/sources:upload?uploadType=media&source.displayName=${encodeURIComponent(nomeNb(i,tipo))}`,{method:'POST',headers:{'Content-Type':tipo},body:blob});
+            fonte=(await r.json().catch(()=>null))?.source||{};
+          }catch(e){
+            if(!(e instanceof TypeError))throw e;
+            for(let n=0;n<5&&!fonte;n++){await new Promise(r=>setTimeout(r,3000));fonte=await procurarFonte(c,i,tipo)}
+            if(!fonte)throw e;
+          }
+          novo=true;
+        }
+        etapa='no processamento';
+        await conferirFonte(fonte.name);
+        erroNb(i.id);
+        if(novo)salvar({...D[c.id],fontes:D[c.id].fontes+1});salvar({...D[i.id],nb:c.caderno,nbFonte:fonte.name||''});
         avisoNb(`Último envio: "${i.nome}" em ${new Date().toLocaleString('pt-BR').slice(0,17)}.`);msg(`"${i.nome}" está no Gemini Notebook.`);
       }catch(e){
-        falhasNb[i.id]=(falhasNb[i.id]||0)+1;
-        avisoNb(`Não consegui enviar "${i.nome}": ${e instanceof TypeError?'o navegador não conseguiu falar com o Gemini Notebook':e.message}`);
-        msg('Gemini Notebook: '+ler('nbStatus',''));break;
+        falhasNb[i.id]=e.definitivo?3:(falhasNb[i.id]||0)+1;
+        const motivo=`${etapa}: ${e instanceof TypeError?'o navegador não conseguiu falar com o servidor':e.message}`;
+        erroNb(i.id,motivo);
+        avisoNb(`Não consegui enviar "${i.nome}" ${motivo}`);
+        /* um arquivo com problema não segura os outros */
+        msg('Gemini Notebook: '+ler('nbStatus',''));continue;
       }
     }
-  }finally{mandando=false}
+  }finally{mandando=false;if(location.hash.startsWith('#/aula/')&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()}
 }
 let sincronizando=false,repetir=false,timer,avisoAgenda='';
 const agendar=()=>{clearTimeout(timer);if(logado()&&navigator.onLine)timer=setTimeout(()=>sync().catch(e=>msg('Falha: '+e.message)),2500)};
@@ -1308,6 +1352,7 @@ function telaAula(id){
   const i=D[id],m=D[i.materia],a=D[m.pai];
   const campo=(k,rotulo)=>`<label>${rotulo}<textarea data-campo="${k}" data-id="${id}">${esc(i[k])}</textarea></label>`;
   return caminho([a.nome,'#/ano/'+a.id],[m.nome,'#/materia/'+m.id],[i.bim+'º bimestre',`#/bim/${m.id}/${i.bim}`])+`<h1>${esc(i.nome)}</h1><small>${dataBR(i.data)} · ${situacao(i)}${i.nb?' · no Gemini Notebook':''}</small>
+  ${!i.nb&&ler('nbLigado',false)&&ler('nbErros',{})[id]?`<div class="caixa"><b>Não foi para o Gemini Notebook</b><small>${esc(ler('nbErros',{})[id])}</small><div class="acoes">${botao('nbDeNovo','Enviar de novo',`data-id="${id}"`)}</div></div>`:''}
   <div class="acoes">${i.drive?`<a class="btn pri" target="_blank" rel="noopener" href="${esc(i.link?.startsWith('https://')?i.link:'https://drive.google.com/file/d/'+encodeURIComponent(i.drive)+'/view')}">Abrir no Drive</a>`:''}
   ${!i.drive&&locais.has(id)?botao('enviar','Enviar ao Drive',`data-id="${id}"`,'pri')+botao('baixar','Baixar cópia',`data-id="${id}"`):''}
   ${i.classe==='aula'&&!i.estudada?botao('estudei','Marcar como estudada',`data-id="${id}"`):''}
@@ -1382,6 +1427,7 @@ const acoes={
   subir(id,n){entrar().catch(e=>msg(e.message));const c=location.hash.split('/')[4];alvoArquivo={materia:id,bim:+n,...(SUB[c]&&{cat:c})};$('#arquivo').click()},
   async enviar(id){await entrar();msg('Enviando…');await enviar(D[id]);await sync()},
   async baixar(id){const l=document.createElement('a');l.href=URL.createObjectURL(new Blob((await partes(id)).map(p=>p.blob),{type:D[id].mime}));l.download=D[id].arquivo;l.click()},
+  async nbDeNovo(id){delete falhasNb[id];await entrar();await mandarNotebook();render()},
   estudei(id){salvar({...D[id],estudada:true,revisoes:D[id].revisoes||agendaRev(dia())});registrar()},
   revisar(id,n){marcarRevisao(id,+n)},
   virar(){virado=!virado},
