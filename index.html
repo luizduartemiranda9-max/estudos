@@ -162,8 +162,8 @@ function pedirLogin(){return new Promise((ok,no)=>{
   if(logado())return ok();
   if(!clientId())return no(Error('configure o ID do cliente em ⚙'));
   if(!window.google?.accounts)return no(Error('o login do Google não carregou'));
-  google.accounts.oauth2.initTokenClient({client_id:clientId(),prompt:'',login_hint:ler('conta','')||undefined,scope:'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/tasks',
-    callback:r=>{if(r.error)return no(Error(r.error));tk={t:r.access_token,ate:Date.now()+(r.expires_in-60)*1000,le:String(r.scope).includes('drive.readonly'),ag:String(r.scope).includes('calendar.readonly'),tar:String(r.scope).includes('auth/tasks')};gravarLocal('tk',tk);gravarLocal('ligado',true);ok();lembrarConta()},
+  google.accounts.oauth2.initTokenClient({client_id:clientId(),prompt:'',login_hint:ler('conta','')||undefined,scope:'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/tasks'+(ler('nbLigado',false)?' https://www.googleapis.com/auth/notebook':''),
+    callback:r=>{if(r.error)return no(Error(r.error));tk={t:r.access_token,ate:Date.now()+(r.expires_in-60)*1000,le:String(r.scope).includes('drive.readonly'),ag:String(r.scope).includes('calendar.readonly'),tar:String(r.scope).includes('auth/tasks'),nb:/auth\/notebook(?![.\w])/.test(String(r.scope))};gravarLocal('tk',tk);gravarLocal('ligado',true);ok();lembrarConta()},
     error_callback:e=>no(Error(e.type))}).requestAccessToken();
 })}
 const API='https://www.googleapis.com/drive/v3/files', UP='https://www.googleapis.com/upload/drive/v3/files';
@@ -391,6 +391,53 @@ async function configNoDrive(){
     await api(`${UP}/${id}?uploadType=media`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({gemini:chave(),groq:chaveGroq(),u})});
   }
 }
+/* ---------- Gemini Notebook (antigo NotebookLM): um caderno por matéria e bimestre ---------- */
+const NB='https://notebook.googleapis.com', NB_MAX=50;
+const MIME_NB={'audio/mp3':'audio/mpeg','audio/m4a':'audio/mp4'};
+let mandando=false;const falhasNb={};
+const avisoNb=t=>{gravarLocal('nbStatus',t);if(location.hash==='#/config')render()};
+const nomeCaderno=(materia,bim,n)=>`${nomeMat(materia)} - ${bim}º bimestre (${D[D[materia].pai].nome})${n>1?' '+n:''}`;
+/* só o que é seu e novo: gravações e slides a partir do dia em que a opção foi ligada */
+const paraNotebook=()=>vivos('item').filter(i=>!i.nb&&!i.importado&&i.data>=ler('nbDesde','9999')&&rec?.id!==i.id&&(falhasNb[i.id]||0)<3
+  &&(locais.has(i.id)||i.drive)&&((i.classe==='aula'&&i.mime?.startsWith('audio/'))||(cat(i)==='s'&&['application/pdf',SLIDES].includes(i.mime))));
+async function caderno(i,cheio){
+  const id=`nb-${i.materia}-${i.bim}`, atual=D[id];
+  if(atual&&!atual.del&&!cheio&&atual.fontes<NB_MAX)return atual;
+  const n=(atual?.n||0)+1;
+  const j=await (await json(NB+'/v1/notebooks','POST',{displayName:nomeCaderno(i.materia,i.bim,n)})).json();
+  salvar({id,tipo:'caderno',materia:i.materia,bim:i.bim,caderno:j.name,n,fontes:0});
+  return D[id];
+}
+async function arquivoDe(i){
+  const ps=await partes(i.id);
+  if(ps.length)return new Blob(ps.map(p=>p.blob),{type:i.mime});
+  return (await api(i.mime===SLIDES?`${API}/${i.drive}/export?mimeType=application/pdf`:`${API}/${i.drive}?alt=media`)).blob();
+}
+async function mandarNotebook(){
+  if(mandando||!ler('nbLigado',false)||!navigator.onLine||!logado())return;
+  if(!tk.nb)return avisoNb('Falta autorizar: toque em Sincronizar e marque a permissão do Gemini Notebook.');
+  mandando=true;
+  try{
+    await atualizarLocais();
+    for(const item of paraNotebook()){
+      const i=D[item.id];
+      try{
+        msg(`Enviando "${i.nome}" para o Gemini Notebook…`);
+        const blob=await arquivoDe(i), tipo=i.mime===SLIDES?'application/pdf':MIME_NB[i.mime]||i.mime.split(';')[0];
+        const enviar_=c=>api(`${NB}/upload/v1/${c.caderno}/sources:upload?uploadType=media&source.displayName=${encodeURIComponent(i.nome)}`,{method:'POST',headers:{'Content-Type':tipo},body:blob});
+        let c=await caderno(i);
+        /* caderno apagado por você: cria outro */
+        try{await enviar_(c)}catch(e){if(!/ 404/.test(e.message))throw e;c=await caderno(i,true);await enviar_(c)}
+        salvar({...D[c.id],fontes:D[c.id].fontes+1});salvar({...D[i.id],nb:c.caderno});
+        avisoNb(`Último envio: "${i.nome}" em ${new Date().toLocaleString('pt-BR').slice(0,17)}.`);msg(`"${i.nome}" está no Gemini Notebook.`);
+      }catch(e){
+        falhasNb[i.id]=(falhasNb[i.id]||0)+1;
+        avisoNb(`Não consegui enviar "${i.nome}": ${e instanceof TypeError?'o navegador não conseguiu falar com o Gemini Notebook':e.message}`);
+        msg('Gemini Notebook: '+ler('nbStatus',''));break;
+      }
+    }
+  }finally{mandando=false}
+}
 let sincronizando=false,repetir=false,timer,avisoAgenda='';
 const agendar=()=>{clearTimeout(timer);if(logado()&&navigator.onLine)timer=setTimeout(()=>sync().catch(e=>msg('Falha: '+e.message)),2500)};
 async function sync(completo){
@@ -424,7 +471,7 @@ async function sync(completo){
     clearTimeout(timer);
     msg('Sincronizado às '+new Date().toLocaleTimeString('pt-BR').slice(0,5)+avisoAgenda);avisoAgenda='';
     if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render();
-  }finally{sincronizando=false;if(repetir){repetir=false;agendar()}if(completo)setTimeout(retomar)}
+  }finally{sincronizando=false;if(repetir){repetir=false;agendar()}if(completo){for(const k in falhasNb)delete falhasNb[k];setTimeout(retomar)}setTimeout(mandarNotebook)}
 }
 
 /* ---------- transcrição e resumo (API do Gemini) ---------- */
@@ -1260,7 +1307,7 @@ function telaQuiz(id){
 function telaAula(id){
   const i=D[id],m=D[i.materia],a=D[m.pai];
   const campo=(k,rotulo)=>`<label>${rotulo}<textarea data-campo="${k}" data-id="${id}">${esc(i[k])}</textarea></label>`;
-  return caminho([a.nome,'#/ano/'+a.id],[m.nome,'#/materia/'+m.id],[i.bim+'º bimestre',`#/bim/${m.id}/${i.bim}`])+`<h1>${esc(i.nome)}</h1><small>${dataBR(i.data)} · ${situacao(i)}</small>
+  return caminho([a.nome,'#/ano/'+a.id],[m.nome,'#/materia/'+m.id],[i.bim+'º bimestre',`#/bim/${m.id}/${i.bim}`])+`<h1>${esc(i.nome)}</h1><small>${dataBR(i.data)} · ${situacao(i)}${i.nb?' · no Gemini Notebook':''}</small>
   <div class="acoes">${i.drive?`<a class="btn pri" target="_blank" rel="noopener" href="${esc(i.link?.startsWith('https://')?i.link:'https://drive.google.com/file/d/'+encodeURIComponent(i.drive)+'/view')}">Abrir no Drive</a>`:''}
   ${!i.drive&&locais.has(id)?botao('enviar','Enviar ao Drive',`data-id="${id}"`,'pri')+botao('baixar','Baixar cópia',`data-id="${id}"`):''}
   ${i.classe==='aula'&&!i.estudada?botao('estudei','Marcar como estudada',`data-id="${id}"`):''}
@@ -1296,6 +1343,8 @@ const telaConfig=()=>caminho()+`<h1>Configuração</h1><label>ID do cliente OAut
   <label>Ano que estou cursando<br><select id="anoAtual">${todos('ano').sort((a,b)=>a.ordem-b.ordem).map(a=>`<option value="${a.id}" ${a.id===ler('anoAtual','ano2')?'selected':''}>${esc(a.nome)}</option>`).join('')}</select></label>
   <label>Flashcards por dia<input id="limCards" type="number" min="0" value="${limite('limCards',5)}"></label>
   <label>Questões por dia<input id="limQuestoes" type="number" min="0" value="${limite('limQuestoes',10)}"></label>
+  <h2>Gemini Notebook (antigo NotebookLM)</h2><label><input type="checkbox" id="nbLigado" style="width:auto" ${ler('nbLigado',false)?'checked':''}> Enviar gravações e slides novos para um caderno por matéria e bimestre</label>
+  ${ler('nbLigado',false)?`<p><small>${esc(ler('nbStatus','Depois de ligar, toque em Sincronizar e aceite a permissão.'))}</small></p>`:''}
   <h2>Agendas no plano do dia</h2>${agendas.map(c=>`<div><input type="checkbox" style="width:auto" data-agenda="${esc(c.id)}" ${(ler('marcadas',null)?.includes(c.id)??c.principal)?'checked':''}> ${esc(c.nome)}</div>`).join('')||'<small>Sincronize para listar suas agendas.</small>'}`;
 
 function render(){
@@ -1418,6 +1467,11 @@ document.addEventListener('change',e=>{
 document.addEventListener('input',e=>{
   const t=e.target;
   if(t.dataset.campo)salvar({...D[t.dataset.id],[t.dataset.campo]:t.value,...(t.dataset.campo==='transcricao'&&{transcEditada:true})});
+  if(t.id==='nbLigado'&&t.checked!==ler('nbLigado',false)){
+    gravarLocal('nbLigado',t.checked);gravarLocal('nbStatus','Depois de ligar, toque em Sincronizar e aceite a permissão.');
+    if(t.checked){gravarLocal('nbDesde',dia());tk=null;gravarLocal('tk',null)} /* o login precisa pedir a permissão nova */
+    render();
+  }
   if(t.dataset.agenda){gravarLocal('marcadas',[...document.querySelectorAll('[data-agenda]:checked')].map(x=>x.dataset.agenda));gravarLocal('agenda',null)}
   if(t.id==='gemini'||t.id==='groq')gravarLocal('geminiU',Date.now());
   if(['gemini','groq','modoIA','modelo'].includes(t.id))gravarLocal('pausas',{});
