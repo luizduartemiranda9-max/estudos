@@ -519,7 +519,7 @@ function emendar(a,b){
   if(!a||!b)return a||b;
   const A=a.split(/\s+/),B=b.split(/\s+/),n=x=>simples(x).replace(/[^a-z0-9]/g,'');
   /* "corta" = palavras do fim do pedaço anterior que saíram erradas porque o áudio acabou no meio */
-  for(let corta=0;corta<3;corta++)for(let k=Math.min(20,A.length-corta,B.length);k>(corta?2:1);k--)for(let ini=0;ini<4;ini++){
+  for(let corta=0;corta<6;corta++)for(let k=Math.min(20,A.length-corta,B.length);k>(corta>2?3:corta?2:1);k--)for(let ini=0;ini<7;ini++){
     const fim=A.length-corta;
     if(A.slice(fim-k,fim).map(n).join(' ')===B.slice(ini,ini+k).map(n).join(' '))return [...A.slice(0,fim),...B.slice(ini+k)].join(' ');
   }
@@ -587,7 +587,7 @@ async function transcrever(i,blob){
 }
 /* o que entra no resumo: edite aqui para mudar o filtro */
 const FOCO='A gravação é de uma sala de aula e a transcrição pode misturar a aula com conversas paralelas. Considere apenas o conteúdo da matéria: a explicação do professor, os exemplos e casos clínicos, as dicas sobre prova e as perguntas de alunos sobre o tema junto com a resposta. Ignore conversas paralelas, assuntos pessoais, chamada, avisos sem relação com o estudo, brincadeiras e ruídos. Se houver aviso de prova, trabalho ou prazo, coloque em "Avisos"; se não houver, não crie essa seção. Se um trecho for da matéria mas você tiver dúvida de quem falou ou se está certo, não descarte: coloque em "Conferir". Não use estrelas nem afirme que algo cai na prova: essa marcação é feita pelo próprio site.';
-const FIEL='REGRA PRINCIPAL: escreva somente o que o professor disse na transcrição ou o que está escrito nos slides anexados. Não complete com conhecimento próprio, mesmo que pareça correto. Em tabelas, não preencha células com informação que não foi dita nem está no slide; tire a coluna ou a linha. Não crie conexões clínicas, casos, exemplos, alertas, dicas de prova nem seções de perguntas. Se o professor deixar uma pergunta sem resposta, copie a pergunta em uma seção "## Pergunta para pensar" e escreva "sem resposta na aula"; não use o quadro de Conexão Clínica para isso.';
+const FIEL='REGRA PRINCIPAL: escreva somente o que o professor disse na transcrição ou o que está escrito nos slides anexados. Não complete com conhecimento próprio, mesmo que pareça correto. Em tabelas, não preencha células com informação que não foi dita nem está no slide; tire a coluna ou a linha. Não crie conexões clínicas, casos, exemplos, alertas, dicas de prova nem seções de perguntas. Se o professor deixar uma pergunta sem resposta, copie a pergunta em uma seção "## Pergunta para pensar" e escreva "sem resposta na aula"; não use o quadro de Conexão Clínica para isso, e não responda por ele. Pergunta que foi respondida na aula não é "Pergunta para pensar": coloque a resposta no assunto. Nunca retire um fármaco ou item que o professor citou só porque falta um dado: mantenha e escreva "não informado". Objetos perdidos, recados pessoais e brincadeiras não entram nem em "Avisos".';
 /* organização do resumo, no padrão dos seus resumos: edite aqui para mudar */
 const FORMATO=`Escreva em Markdown, organizado assim:
 # Tópico 1: título do assunto (pode começar com um emoji ligado ao tema)
@@ -613,8 +613,8 @@ const renumerar=md=>{let t=0,n=0;const listas={};return md.split('\n').map(l=>{
 const ultimoTopico=md=>Math.max(0,...[...md.matchAll(/^#{1,2} .*?T[óo]pico (\d+)/gm)].map(m=>+m[1]));
 const continuar=(md,base)=>md.replace(/^(# .*?T[óo]pico )(\d+)/gm,(m,a,k)=>a+(+k+base)).replace(/^(## )(\d+)(\.\d+)/gm,(m,a,k,r)=>a+(+k+base)+r);
 /* o destaque de prova não é decidido pela IA: só vale o que está dito na transcrição, citado ao pé da letra */
-const TITULO_PROVA='> 📢 **Alerta de conteúdo de prova (palavras do professor):**';
-const SINAL=/\b(cai|cair|caira|caiu|vai estar|vai ter|estara)\b[^.!?]{0,30}\b(na|em|nessa|nesta) (minha |nossa )?prova\b|\b(vou|vamos|irei) (cobrar|perguntar)\b|\b(vai ser|sera) cobrad[oa]\b|\b(importante|atencao) (para|pra) (a )?prova\b|\bquestao (de|da|na|para a|pra) prova\b|\b(isso|isto) (e|vai ser) (questao de )?prova\b|\bcara (da|de) prova\b|\b(cai|cair|aparece|aparecer|vai estar|vai ter)\b[^.!?]{0,30}\b(na|em|no dia da|no dia de) (a )?avaliacao\b|\b(cai|cair|aparece|aparecer)\b[^.!?]{0,15}\bno dia da prova\b|\b(aparece|aparecer) na prova\b/;
+const TITULO_PROVA='> 📢 **Alerta de conteúdo de prova (palavras do professor, sem correção; vale o texto do resumo):**';
+const SINAL=/\b(cai|cair|caira|caiu|vai estar|vai ter|estara)\b[^.!?]{0,30}\b(na|em|nessa|nesta) (minha |nossa )?prova\b|\b(vou|vamos|irei) (cobrar|perguntar)\b|\b(vai ser|sera) cobrad[oa]\b|\b(importante|atencao) (para|pra) (a )?prova\b|\bquestao (de|da|na|para a|pra) prova\b|\b(isso|isto) (e|vai ser) (questao de )?prova\b|\bcara (da|de) prova\b|\b(cai|cair|aparece|aparecer|vai estar|vai ter)\b[^.!?]{0,30}\b(na|em|no dia da|no dia de) (a )?avaliacao\b|\b(cai|cair|aparece|aparecer)\b[^.!?]{0,15}\bno dia da prova\b|\b(aparece|aparecer) na prova\b|\b(adoro|gosto de|costumo) (perguntar|cobrar)\b|\bsempre (pergunto|cobro)\b/;
 const PARALELA=/\bguard\w+ (o|os) celular|\blista de (chamada|presenca)|\b(gente|pessoal|galera) (do|ai do) fundo|\bo jogo\b|\bsilencio\b|\bintervalo\b/;
 const semAcento=x=>x.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 function falasDeProva(transcricao){
@@ -625,7 +625,7 @@ function falasDeProva(transcricao){
     usar.add(k);
     const pegar=j=>{if(!f[j]||PARALELA.test(semAcento(f[j]))||(j>k&&/^(agora|passando|por ultimo|voltando|proximo|mudando)\b/.test(semAcento(f[j]))))return false;usar.add(j);return true};
     /* "isso vai cair": o assunto veio antes. "atenção para a prova": vem depois. Nos outros casos, os dois lados */
-    if(/^(e |entao |mas )?(isso|isto|esse|essa)\b/.test(n))pegar(k-1);
+    if(/^(e |entao |mas )?(isso|isto|esse|essa|gravem isso)\b/.test(n))pegar(k-1);
     else if(/\batencao (para|pra) (a )?prova\b/.test(n)){for(let j=k+1;j<=k+3&&pegar(j);j++);}
     else{pegar(k-1);pegar(k+1)}
   });
@@ -634,18 +634,18 @@ function falasDeProva(transcricao){
   return trechos;
 }
 /* grafias que a transcrição erra e a IA deixa passar: troca certa, sem depender dela. Acrescente aqui as que aparecerem */
-const GRAFIAS=[[/\bANPA\b/g,'AMPA'],[/(p)arasimp(?=[aá]tic)/gi,'$1arassimp'],[/(r)hodopsin/gi,'$1odopsin'],[/\b(a)macrin(?=as?\b)/gi,'$1mácrin']];
+const GRAFIAS=[[/\b(m)uscarím(?=ic)/gi,'$1uscarín'],[/\bcAMP\b/g,'AMPc'],[/\bANPA\b/g,'AMPA'],[/(p)arasimp(?=[aá]tic)/gi,'$1arassimp'],[/(r)hodopsin/gi,'$1odopsin'],[/\b(a)macrin(?=as?\b)/gi,'$1mácrin']];
 const grafia=t=>GRAFIAS.reduce((x,[de,para])=>x.replace(de,para),t);
 const destacar=(resumo,transcricao)=>{
-  const limpo=resumo.replace(/⭐\s*(CAI NA PROVA\s*:?)?\s*/gi,''), falas=falasDeProva(transcricao);
+  const limpo=resumo.replace(/⭐\s*(CAI NA PROVA\s*:?)?\s*/gi,'').split('\n').filter(l=>!/^\s*>.*(cobrad[oa]|cai(rá)? (na|em) prova|(será|vai ser) [^.]*(na|em) prova)/i.test(l)).join('\n'), falas=falasDeProva(transcricao);
   return grafia(falas.length?`${TITULO_PROVA}\n>\n${falas.map(x=>`> - ⭐ "${x}"`).join('\n')}\n\n${limpo}`:limpo);
 };
-const PRIORIDADE=' As falas marcadas com ⭐ no topo são o que o professor disse que cai na prova: crie primeiro os itens sobre eles e acrescente "prova":true apenas nesses itens.';
+const PRIORIDADE=' As falas marcadas com ⭐ no topo são o que o professor disse que cai na prova: crie primeiro os itens sobre eles e acrescente "prova":true apenas nesses itens. Essas falas são copiadas sem correção: se alguma contrariar o texto do resumo, vale o texto do resumo.';
 const selo=x=>x.prova?'⭐ Cai na prova · ':'';
 /* padrão das questões: edite aqui para mudar o estilo */
 const ESTILO='Padrão de prova de residência médica no Brasil: a maioria das questões deve começar com um caso clínico curto e realista (idade, sexo, queixa, história, exame físico ou laboratório pertinentes) e exigir raciocínio (diagnóstico provável, mecanismo, conduta ou interpretação), não decoreba. Use 4 alternativas plausíveis e só uma correta. Na explicação, diga por que a correta está certa e por que cada uma das outras está errada. O cenário do caso pode ser criado por você, mas o conhecimento cobrado tem de estar no material; se o material for de ciência básica, aplique o mecanismo a uma situação clínica sem exigir conduta que ele não ensine. Não invente doses nem dados que não estejam no material. Nos flashcards, prefira perguntas de aplicação (mini caso ou "por que"), com respostas curtas.';
 /* segunda leitura: só depois dela o resumo vai para o Drive e vira flashcards e questões */
-const REVISAO='Você é o revisor de um resumo de aula de medicina. Compare o RESUMO com a TRANSCRIÇÃO e com os slides anexados, se houver. 1) Apague toda afirmação, célula de tabela, conexão clínica, resposta ou dica que não esteja na transcrição nem nos slides. 2) Recoloque o que a aula ensinou e ficou de fora. 3) Confira a grafia de cada nome de fármaco, molécula, enzima, receptor, microrganismo, doença, estrutura e sigla, usando o slide e, só para a grafia do nome, o seu conhecimento médico (esta é a única exceção à regra principal: corrija o nome, nunca acrescente informação sobre ele). Procure ativamente palavras que não fazem sentido no contexto (uma palavra comum no lugar de um termo de anatomia ou de farmacologia) e troque pelo termo certo. Escreva os termos como se usa em português do Brasil (por exemplo: rodopsina, parassimpático, amácrinas, GMPc). Anote cada correção em "## Conferir" no formato "Nome corrigido: \"como estava\" → \"como ficou\"". Se não tiver certeza de qual é o nome, não troque: anote como dúvida. 4) Se algo dito na aula ou escrito no slide parecer contrariar o conhecimento médico estabelecido, não altere: anote em "## Conferir" começando com "Possível erro:" e explique em uma linha o motivo. Faça essa verificação frase por frase, inclusive no que o professor disser que está no slide. Devolva somente o resumo completo já revisado, sem comentar o que mudou.';
+const REVISAO='Você é o revisor de um resumo de aula de medicina. Compare o RESUMO com a TRANSCRIÇÃO e com os slides anexados, se houver. 1) Apague toda afirmação, célula de tabela, conexão clínica, resposta ou dica que não esteja na transcrição nem nos slides. 2) Recoloque o que a aula ensinou e ficou de fora. 3) Confira a grafia de cada nome de fármaco, molécula, enzima, receptor, microrganismo, doença, estrutura e sigla, usando o slide e, só para a grafia do nome, o seu conhecimento médico (esta é a única exceção à regra principal: corrija o nome, nunca acrescente informação sobre ele). Procure ativamente palavras que não fazem sentido no contexto (uma palavra comum no lugar de um termo de anatomia ou de farmacologia) e troque pelo termo certo. Escreva os termos como se usa em português do Brasil (por exemplo: rodopsina, parassimpático, amácrinas, GMPc). Anote cada correção em "## Conferir" no formato "Nome corrigido: \"como estava\" → \"como ficou\"". Se não tiver certeza de qual é o nome, não troque: anote como dúvida. 4) Se algo dito na aula ou escrito no slide parecer contrariar o conhecimento médico estabelecido, não altere: anote em "## Conferir" começando com "Possível erro:" e explique em uma linha o motivo. Faça essa verificação frase por frase, inclusive no que o professor disser que está no slide. Compare um por um os tempos, doses, valores e frases como "o mais rápido" ou "o mais potente" com as tabelas dos slides. Devolva somente o resumo completo já revisado, sem comentar o que mudou.';
 const semAlerta=r=>r.startsWith(TITULO_PROVA)?r.slice(r.indexOf('\n\n')+2):r;
 async function revisar(id){
   const i=D[id], antes=semAlerta(i.resumo);
